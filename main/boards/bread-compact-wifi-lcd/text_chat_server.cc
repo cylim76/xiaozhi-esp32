@@ -30,9 +30,51 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
 </head>
 <body><main class="app"><header><h1>小智机器人 · 文字对话</h1><div class="header-tools"><span id="state" class="state">正在连接…</span><button id="gatewayToggle" class="secondary" type="button">网关设置</button></div></header><section id="gateway" class="gateway" hidden><div class="gateway-grid"><label>网关地址<input id="gatewayUrl" maxlength="96" value="http://192.168.1.195"></label><label>局域网 API 密钥<input id="gatewayToken" type="password" maxlength="64" autocomplete="new-password" placeholder="已配置时留空表示保留原密钥"></label><label>配置验证码（长按小智 BOOT 键，在屏幕上查看，60 秒内有效）<input id="gatewayCode" type="password" maxlength="8" autocomplete="off"></label><label class="check"><input id="gatewayClear" type="checkbox">清除已保存的密钥</label><div class="gateway-actions"><button id="gatewaySave" type="button">保存</button><button id="gatewayTest" class="secondary" type="button">测试/读取状态</button></div><div id="gatewayResult" class="gateway-result">正在读取配置…</div></div></section><section id="messages"><div class="msg system">此页面直接使用机器人当前绑定的小智智能体。</div></section><form id="form"><textarea id="input" maxlength="1024" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea><button id="send" disabled>发送</button></form></main>
 <script>
-const box=document.querySelector('#messages'),input=document.querySelector('#input'),button=document.querySelector('#send'),state=document.querySelector('#state'),gateway=document.querySelector('#gateway'),gatewayResult=document.querySelector('#gatewayResult');let ws,last={role:'',text:'',at:0};
-function add(role,text){const now=Date.now();if(last.role===role&&last.text===text&&now-last.at<2500)return;last={role,text,at:now};const el=document.createElement('div');el.className='msg '+role;el.textContent=text;box.append(el);box.scrollTop=box.scrollHeight}
-function connect(){ws=new WebSocket(`ws://${location.host}/ws`);ws.onopen=()=>{state.textContent='已连接';state.classList.add('online');button.disabled=false};ws.onclose=()=>{state.textContent='连接断开，正在重试…';state.classList.remove('online');button.disabled=true;setTimeout(connect,1500)};ws.onerror=()=>ws.close();ws.onmessage=e=>{try{const m=JSON.parse(e.data);if(m.text)add(m.role||'system',m.text)}catch{}}}
+const box=document.querySelector('#messages'),input=document.querySelector('#input'),button=document.querySelector('#send'),state=document.querySelector('#state'),gateway=document.querySelector('#gateway'),gatewayResult=document.querySelector('#gatewayResult');let ws,assistantReply=null,last={role:'',text:'',at:0};
+function appendBubble(role,text){
+    const el=document.createElement('div');
+    el.className='msg '+role;
+    el.textContent=text;
+    box.append(el);
+    return el;
+}
+function add(role,text){
+    assistantReply=null;
+    const now=Date.now();
+    if(last.role===role&&last.text===text&&now-last.at<2500)return;
+    last={role,text,at:now};
+    appendBubble(role,text);
+    box.scrollTop=box.scrollHeight;
+}
+function appendAssistantText(text){
+    if(!assistantReply){
+        assistantReply=appendBubble('assistant',text);
+    }else{
+        const previous=assistantReply.textContent;
+        if(/\d\.\s*$/.test(previous)&&/^\s*\d/.test(text)){
+            assistantReply.textContent=previous.trimEnd()+text.trimStart();
+        }else{
+            const space=/[A-Za-z0-9.,!?]$/.test(previous)&&/^[A-Za-z0-9]/.test(text)?' ':'';
+            assistantReply.textContent=previous+space+text;
+        }
+    }
+    box.scrollTop=box.scrollHeight;
+}
+function receiveMessage(message){
+    if(message.role==='assistant'){
+        if(message.event==='start'||message.event==='stop')assistantReply=null;
+        else if(typeof message.text==='string'&&message.text)appendAssistantText(message.text);
+    }else if(message.text){
+        add(message.role||'system',message.text);
+    }
+}
+function connect(){
+    ws=new WebSocket(`ws://${location.host}/ws`);
+    ws.onopen=()=>{state.textContent='已连接';state.classList.add('online');button.disabled=false};
+    ws.onclose=()=>{assistantReply=null;state.textContent='连接断开，正在重试…';state.classList.remove('online');button.disabled=true;setTimeout(connect,1500)};
+    ws.onerror=()=>ws.close();
+    ws.onmessage=e=>{try{receiveMessage(JSON.parse(e.data))}catch{}};
+}
 async function gatewayApi(path,options){const r=await fetch(path,options),text=await r.text();let data;try{data=JSON.parse(text)}catch{data={error:text||`HTTP ${r.status}`}}if(!r.ok||data.ok===false)throw new Error(data.error||data.message||`HTTP ${r.status}`);return data}
 async function loadGateway(){try{const x=await gatewayApi('/api/gateway/config');document.querySelector('#gatewayUrl').value=x.base_url;gatewayResult.textContent=x.token_configured?'API 密钥已配置（不会回显）':'尚未配置 API 密钥'}catch(e){gatewayResult.textContent='读取失败：'+e.message}}
 document.querySelector('#gatewayToggle').onclick=()=>{gateway.hidden=!gateway.hidden;if(!gateway.hidden)loadGateway()};
@@ -293,8 +335,8 @@ void TextChatServer::BroadcastJob(void* arg) {
     free(payload);
 }
 
-void TextChatServer::PublishMessage(const char* role, const std::string& text) {
-    if (server_handle_ == nullptr || role == nullptr || text.empty()) {
+void TextChatServer::PublishMessage(const char* role, const std::string& text, const char* event) {
+    if (server_handle_ == nullptr || role == nullptr || (text.empty() && event == nullptr)) {
         return;
     }
 
@@ -303,7 +345,11 @@ void TextChatServer::PublishMessage(const char* role, const std::string& text) {
         return;
     }
     cJSON_AddStringToObject(root, "role", role);
-    cJSON_AddStringToObject(root, "text", text.c_str());
+    if (event != nullptr) {
+        cJSON_AddStringToObject(root, "event", event);
+    } else {
+        cJSON_AddStringToObject(root, "text", text.c_str());
+    }
     char* json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (json == nullptr) {

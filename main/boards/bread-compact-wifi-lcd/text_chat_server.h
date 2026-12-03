@@ -11,7 +11,7 @@ public:
     static TextChatServer& GetInstance();
 
     bool Start(uint16_t port = 8080);
-    void PublishMessage(const char* role, const std::string& text);
+    void PublishMessage(const char* role, const std::string& text, const char* event = nullptr);
 
 private:
     TextChatServer() = default;

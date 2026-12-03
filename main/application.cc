@@ -669,11 +669,17 @@ void Application::InitializeProtocol() {
                 return;
             }
             if (strcmp(state->valuestring, "start") == 0) {
+#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+                TextChatServer::GetInstance().PublishMessage("assistant", {}, "start");
+#endif
                 Schedule([this]() {
                     aborted_ = false;
                     SetDeviceState(kDeviceStateSpeaking);
                 });
             } else if (strcmp(state->valuestring, "stop") == 0) {
+#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+                TextChatServer::GetInstance().PublishMessage("assistant", {}, "stop");
+#endif
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (listening_mode_ == kListeningModeManualStop) {
