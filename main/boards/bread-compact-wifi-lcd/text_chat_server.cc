@@ -63,7 +63,12 @@ function appendAssistantText(text){
 function receiveMessage(message){
     if(message.role==='assistant'){
         if(message.event==='start'||message.event==='stop')assistantReply=null;
-        else if(typeof message.text==='string'&&message.text)appendAssistantText(message.text);
+        else if(typeof message.text==='string'&&message.text){
+            // The service can send MCP call markers as assistant subtitle text.
+            if(!/^\s*[%％]\s*self(?:\.[a-zA-Z0-9_-]+)+/.test(message.text)){
+                appendAssistantText(message.text);
+            }
+        }
     }else if(message.text){
         add(message.role||'system',message.text);
     }
