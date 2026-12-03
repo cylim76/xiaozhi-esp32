@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <ctime>
 #include <utility>
 
 namespace {
@@ -49,6 +50,23 @@ std::string ResponseError(int status_code, const std::string& body) {
         cJSON_Delete(root);
     }
     return "网关返回 HTTP " + std::to_string(status_code);
+}
+
+std::expected<std::string, std::string> SeasonalAirConditionerAction() {
+    constexpr time_t kMinimumValidTime = 1704067200;  // 2024-01-01 00:00:00 UTC
+    constexpr time_t kChinaUtcOffsetSeconds = 8 * 60 * 60;
+    const time_t now = time(nullptr);
+    if (now < kMinimumValidTime) {
+        return std::unexpected("系统时间尚未同步，无法自动选择制冷或制热");
+    }
+
+    const time_t china_time = now + kChinaUtcOffsetSeconds;
+    struct tm calendar = {};
+    if (gmtime_r(&china_time, &calendar) == nullptr) {
+        return std::unexpected("无法读取当前日期，不能自动选择空调模式");
+    }
+    const int month_day = (calendar.tm_mon + 1) * 100 + calendar.tm_mday;
+    return month_day >= 430 && month_day <= 1031 ? "cool" : "heat";
 }
 
 }  // namespace
@@ -187,9 +205,20 @@ std::expected<std::string, std::string> LightGatewayController::Control(
     const bool valid_light_action = light_target && (action == "on" || action == "off");
     const bool valid_aircon_action =
         aircon_target && (action == "off" ||
-                          (target == "ac_group" && (action == "cool" || action == "heat")));
+                          (target == "ac_group" &&
+                           (action == "on" || action == "cool" || action == "heat")));
     if (!valid_light_action && !valid_aircon_action) {
-        return std::unexpected("不支持的目标或动作；空调单机只支持 off，空调组支持 off/cool/heat");
+        return std::unexpected(
+            "不支持的目标或动作；空调单机只支持 off，空调组支持 on/off/cool/heat");
+    }
+
+    std::string effective_action = action;
+    if (target == "ac_group" && action == "on") {
+        auto seasonal_action = SeasonalAirConditionerAction();
+        if (!seasonal_action) {
+            return std::unexpected(seasonal_action.error());
+        }
+        effective_action = std::move(*seasonal_action);
     }
 
     cJSON* root = cJSON_CreateObject();
@@ -197,7 +226,7 @@ std::expected<std::string, std::string> LightGatewayController::Control(
         return std::unexpected("无法创建控制请求");
     }
     cJSON_AddStringToObject(root, "target", target.c_str());
-    cJSON_AddStringToObject(root, "action", action.c_str());
+    cJSON_AddStringToObject(root, "action", effective_action.c_str());
     std::string body = JsonString(root);
     cJSON_Delete(root);
     if (body.empty()) {
@@ -228,6 +257,7 @@ void LightGatewayController::RegisterTools() {
         "self.office_lights.control",
         "Control office Zigbee lights through the trusted LAN gateway. target must be exit "
         "(出口), planning (企划), meeting (会议室), or all_lights; action must be on or off. "
+        "For a generic request such as 开灯 or 关灯 with no named area, always use all_lights. "
         "A PENDING response only means submitted. Never claim the light changed until a later "
         "result is CONFIRMED.",
         PropertyList({Property("target", kPropertyTypeString).SetMaxLength(24),
@@ -244,7 +274,10 @@ void LightGatewayController::RegisterTools() {
     server.AddTool(
         "self.office_air_conditioner.control",
         "Control office air conditioners through the LAN infrared gateway. target may be ac1, "
-        "ac2, or ac_group. ac1/ac2 only support off. ac_group supports off, cool, or heat. SENT "
+        "ac2, or ac_group. Generic 开空调 means ac_group/on and generic 关空调 means "
+        "ac_group/off. For ac_group, on automatically selects cool from April 30 through "
+        "October 31 inclusive by China Standard Time, and heat on all other dates. Explicit "
+        "cool or heat requests override the automatic rule. ac1/ac2 only support off. SENT "
         "means the IR code was transmitted; it does not prove the air conditioner state.",
         PropertyList({Property("target", kPropertyTypeString).SetMaxLength(24),
                       Property("action", kPropertyTypeString).SetMaxLength(8)}),
