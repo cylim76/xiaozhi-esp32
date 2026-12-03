@@ -190,6 +190,16 @@ class McpServerTest(unittest.TestCase):
                     server.AddTool("oversize", std::string(9000, 'x'), PropertyList(),
                         [](const PropertyList&) -> ToolResult { return true; });
                 }
+                std::function<void()> worker_job;
+                if (mode == "worker") {
+                    server.AddTool("test.worker", "Run on an external worker", PropertyList(),
+                        [](const PropertyList&) -> ToolResult { return 42; },
+                        [&worker_job](std::function<void()> job) {
+                            if (worker_job) return false;
+                            worker_job = std::move(job);
+                            return true;
+                        });
+                }
                 McpServer::ResponseSender sender;
                 if (argc > 1 && std::string(argv[1]) == "custom-sender") {
                     sender = [](const std::string& payload) {
@@ -200,6 +210,12 @@ class McpServerTest(unittest.TestCase):
                 while (std::getline(std::cin, request)) {
                     server.ParseMessage(request, sender);
                     if (mode != "deferred") Application::GetInstance().Drain();
+                }
+                if (mode == "worker") {
+                    auto& app = Application::GetInstance();
+                    if (!worker_job || !app.pending.empty()) std::abort();
+                    worker_job();
+                    if (app.pending.size() != 1) std::abort();
                 }
                 Application::GetInstance().Drain();
             }
@@ -249,6 +265,16 @@ class McpServerTest(unittest.TestCase):
             self.fail(f"MCP response is not valid JSON: {process.stdout!r}: {error}")
         self.assertEqual(len(responses), len(requests) if expected_count is None else expected_count)
         return responses
+
+    def test_external_worker_dispatch_and_queue_rejection(self):
+        busy, result = self.responses(
+            [self.call(11, "test.worker", {}), self.call(12, "test.worker", {})],
+            mode="worker",
+        )
+        self.assertEqual(busy["id"], 12)
+        self.assertEqual(busy["error"]["code"], -32000)
+        self.assertEqual(result["id"], 11)
+        self.assertEqual(result["result"]["content"][0]["text"], "42")
 
     @staticmethod
     def call(request_id, name, arguments):

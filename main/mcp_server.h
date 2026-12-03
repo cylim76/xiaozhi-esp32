@@ -71,6 +71,7 @@ struct McpRequestContext {
 // Pointer alternatives transfer ownership to McpTool::Call.
 using ReturnValue = std::variant<bool, int, std::string, cJSON*, ImageContent*>;
 using ToolResult = std::expected<ReturnValue, std::string>;
+using ToolExecutor = std::function<bool(std::function<void()>)>;
 using ToolCallback = std::function<ToolResult(const PropertyList&)>;
 using ContextToolCallback = ToolResult (*)(const PropertyList&, const McpRequestContext&);
 
@@ -281,11 +282,16 @@ private:
     ToolCallback callback_;
     ContextToolCallback context_callback_ = nullptr;
     bool user_only_ = false;
+    ToolExecutor executor_;
 
 public:
     McpTool(const std::string& name, const std::string& description, const PropertyList& properties,
-            ToolCallback callback)
-        : name_(name), description_(description), properties_(properties), callback_(callback) {}
+            ToolCallback callback, ToolExecutor executor = {})
+        : name_(name),
+          description_(description),
+          properties_(properties),
+          callback_(std::move(callback)),
+          executor_(std::move(executor)) {}
 
     McpTool(const std::string& name, const std::string& description, const PropertyList& properties,
             ContextToolCallback callback)
@@ -294,6 +300,7 @@ public:
           properties_(properties),
           context_callback_(callback) {}
 
+    const ToolExecutor& executor() const { return executor_; }
     void set_user_only(bool user_only) { user_only_ = user_only; }
     inline const std::string& name() const { return name_; }
     inline const std::string& description() const { return description_; }
@@ -466,7 +473,7 @@ public:
     void LogToolInventory() const;
     void AddTool(std::unique_ptr<McpTool> tool);
     void AddTool(const std::string& name, const std::string& description,
-                 const PropertyList& properties, ToolCallback callback);
+                 const PropertyList& properties, ToolCallback callback, ToolExecutor executor = {});
     void AddTool(const std::string& name, const std::string& description,
                  const PropertyList& properties, ContextToolCallback callback);
     void AddUserOnlyTool(const std::string& name, const std::string& description,

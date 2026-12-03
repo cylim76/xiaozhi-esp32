@@ -4,13 +4,19 @@
 #include "mcp_server.h"
 #include "settings.h"
 
-#include <cJSON.h>
 #include <esp_log.h>
+#include <esp_random.h>
+#include <esp_timer.h>
+#include <cJSON.h>
+#include <freertos/task.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
 #include <ctime>
+#include <new>
+#include <string_view>
 #include <utility>
 
 namespace {
@@ -18,7 +24,13 @@ namespace {
 constexpr char kSettingsNamespace[] = "light_gateway";
 constexpr char kDefaultBaseUrl[] = "http://192.168.1.195";
 constexpr int kHttpTimeoutMs = 5000;
-constexpr int kHttpConnectId = 3;
+constexpr int kStatusWebConnectId = 4;
+constexpr int64_t kConfigWindowUs = 60'000'000;
+constexpr int kConfigAttempts = 5;
+constexpr int64_t kControlSpacingUs = 260'000;
+constexpr int64_t kResultWindowUs = 8'000'000;
+constexpr int kResultPollIntervalMs = 400;
+constexpr int kResultRequestTimeoutMs = 1200;
 const char* TAG = "LightGateway";
 
 std::string JsonString(cJSON* root) {
@@ -34,6 +46,9 @@ std::string JsonString(cJSON* root) {
 std::string ResponseError(int status_code, const std::string& body) {
     if (status_code == 401 || status_code == 403) {
         return "网关拒绝鉴权，请在小智网页中更新局域网 API 密钥";
+    }
+    if (status_code == 429) {
+        return "网关控制请求过于频繁，请稍后再试";
     }
     cJSON* root = cJSON_Parse(body.c_str());
     if (root != nullptr) {
@@ -105,6 +120,16 @@ bool LightGatewayController::IsValidToken(const std::string& value) {
            });
 }
 
+std::string LightGatewayController::OpenConfigAuthorization() {
+    char code[9];
+    std::snprintf(code, sizeof(code), "%08lx", static_cast<unsigned long>(esp_random()));
+    std::lock_guard<std::mutex> lock(mutex_);
+    config_code_ = code;
+    config_expires_us_ = esp_timer_get_time() + kConfigWindowUs;
+    config_attempts_left_ = kConfigAttempts;
+    return config_code_;
+}
+
 std::string LightGatewayController::GetPublicConfigJson() {
     std::lock_guard<std::mutex> lock(mutex_);
     cJSON* root = cJSON_CreateObject();
@@ -119,18 +144,44 @@ std::string LightGatewayController::GetPublicConfigJson() {
     return result;
 }
 
+bool LightGatewayController::AuthorizeConfigUpdate(const std::string& code) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (config_attempts_left_ <= 0 || esp_timer_get_time() >= config_expires_us_) {
+        return false;
+    }
+    --config_attempts_left_;
+    if (code != config_code_) {
+        return false;
+    }
+    config_code_.clear();
+    config_attempts_left_ = 0;
+    return true;
+}
+
 std::expected<void, std::string> LightGatewayController::UpdateConfig(
     const std::string& base_url, const std::string& token, bool clear_token) {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (!IsValidBaseUrl(base_url)) {
         return std::unexpected("网关地址必须是 http:// 开头的局域网主机地址，且不能包含路径");
     }
     if (!token.empty() && !IsValidToken(token)) {
         return std::unexpected("API 密钥必须是网关生成的 64 位十六进制字符串");
     }
-
-    std::lock_guard<std::mutex> lock(mutex_);
+    if (base_url != base_url_) {
+        if (clear_token || token.empty()) {
+            return std::unexpected("更换网关地址时必须重新输入 API 密钥");
+        }
+        {
+            // Commit removal first so a reset cannot associate the old key with the new address.
+            Settings settings(kSettingsNamespace, true);
+            settings.EraseKey("api_token");
+        }
+        {
+            Settings settings(kSettingsNamespace, true);
+            settings.SetString("base_url", base_url);
+        }
+    }
     Settings settings(kSettingsNamespace, true);
-    settings.SetString("base_url", base_url);
     base_url_ = base_url;
     if (clear_token) {
         settings.EraseKey("api_token");
@@ -144,15 +195,15 @@ std::expected<void, std::string> LightGatewayController::UpdateConfig(
     return {};
 }
 
+LightGatewayController::Endpoint LightGatewayController::GetEndpoint() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return {base_url_, token_};
+}
+
 std::expected<std::string, std::string> LightGatewayController::Request(
-    const std::string& method, const std::string& path, std::string body) {
-    std::string base_url;
-    std::string token;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        base_url = base_url_;
-        token = token_;
-    }
+    const Endpoint& endpoint, const std::string& method, const std::string& path, std::string body,
+    int timeout_ms, int connection_id) {
+    const auto& [base_url, token] = endpoint;
     if (token.empty()) {
         return std::unexpected("尚未配置网关 API 密钥，请打开小智网页的“网关设置”完成配置");
     }
@@ -161,11 +212,11 @@ std::expected<std::string, std::string> LightGatewayController::Request(
     if (network == nullptr) {
         return std::unexpected("小智网络尚未就绪");
     }
-    auto http = network->CreateHttp(kHttpConnectId);
+    auto http = network->CreateHttp(connection_id);
     if (http == nullptr) {
         return std::unexpected("无法创建网关 HTTP 连接");
     }
-    http->SetTimeout(kHttpTimeoutMs);
+    http->SetTimeout(timeout_ms);
     http->SetHeader("Accept", "application/json");
     http->SetHeader("X-LightGW-Token", token);
     if (!body.empty()) {
@@ -176,24 +227,34 @@ std::expected<std::string, std::string> LightGatewayController::Request(
     const std::string url = base_url + path;
     auto opened = http->Open(method, url);
     if (!opened) {
-        return std::unexpected("无法连接局域网网关 " + base_url + ": " +
-                               opened.error().ToString());
+        const std::string detail = opened.error().ToString();
+        if (method == "POST") {
+            return std::unexpected("无法确认网关是否收到指令，请先检查设备状态: " + detail);
+        }
+        return std::unexpected("无法连接局域网网关 " + base_url + ": " + detail);
     }
     auto status = http->GetStatusCode();
     if (!status) {
         http->Close();
-        return std::unexpected("读取网关 HTTP 状态失败: " + status.error().ToString());
+        const std::string detail = status.error().ToString();
+        if (method == "POST") {
+            return std::unexpected("无法确认网关是否收到指令，请先检查设备状态: " + detail);
+        }
+        return std::unexpected("读取网关 HTTP 状态失败: " + detail);
     }
     std::string response = http->ReadAll();
     http->Close();
     if (*status < 200 || *status >= 300) {
         return std::unexpected(ResponseError(*status, response));
     }
-    cJSON* root = cJSON_Parse(response.c_str());
-    if (root == nullptr) {
-        return std::unexpected("网关返回了无效 JSON");
+    CJsonUniquePtr root(cJSON_Parse(response.c_str()));
+    if (!cJSON_IsObject(root.get()) ||
+        !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root.get(), "ok"))) {
+        if (method == "POST") {
+            return std::unexpected("控制响应无效，无法确认指令是否已提交，请先检查设备状态");
+        }
+        return std::unexpected("网关返回了无效或失败的 API 响应");
     }
-    cJSON_Delete(root);
     return response;
 }
 
@@ -232,25 +293,102 @@ std::expected<std::string, std::string> LightGatewayController::Control(
     if (body.empty()) {
         return std::unexpected("无法序列化控制请求");
     }
-    return Request("POST", "/api/v1/control", std::move(body));
+    const auto endpoint = GetEndpoint();
+    const int64_t wait_us = kControlSpacingUs - (esp_timer_get_time() - last_control_us_);
+    if (last_control_us_ != 0 && wait_us > 0) {
+        vTaskDelay(pdMS_TO_TICKS((wait_us + 999) / 1000) + 1);
+    }
+    auto accepted = Request(endpoint, "POST", "/api/v1/control", std::move(body));
+    last_control_us_ = esp_timer_get_time();
+    if (!accepted) {
+        return std::unexpected(accepted.error());
+    }
+
+    CJsonUniquePtr submitted(cJSON_Parse(accepted->c_str()));
+    const auto* id = cJSON_GetObjectItemCaseSensitive(submitted.get(), "command_id");
+    if (!cJSON_IsNumber(id) || id->valueint <= 0 || id->valuedouble != id->valueint) {
+        return std::unexpected("无法确认网关是否已接受指令：命令编号无效，请勿直接重发");
+    }
+    const int command_id = id->valueint;
+    const auto deadline = esp_timer_get_time() + kResultWindowUs;
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(kResultPollIntervalMs));
+        const auto remaining_ms = (deadline - esp_timer_get_time()) / 1000;
+        if (remaining_ms <= 0) {
+            break;
+        }
+        auto result = GetCommandResult(endpoint, command_id,
+                                       std::min<int64_t>(remaining_ms, kResultRequestTimeoutMs));
+        if (!result) {
+            continue;
+        }
+        CJsonUniquePtr reply(cJSON_Parse(result->c_str()));
+        const auto* reply_id = cJSON_GetObjectItemCaseSensitive(reply.get(), "command_id");
+        const auto* status = cJSON_GetObjectItemCaseSensitive(reply.get(), "status");
+        if (!cJSON_IsNumber(reply_id) || reply_id->valuedouble != command_id ||
+            !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(reply.get(), "terminal")) ||
+            !cJSON_IsString(status)) {
+            continue;
+        }
+        const std::string_view value(status->valuestring);
+        if (value == "CONFIRMED" || value == "SENT" || value == "FAILED") {
+            return result;
+        }
+    }
+    cJSON_AddFalseToObject(submitted.get(), "terminal");
+    cJSON_AddStringToObject(submitted.get(), "detail", "已提交，尚未确认");
+    auto pending = JsonString(submitted.get());
+    return pending.empty() ? std::move(*accepted) : std::move(pending);
 }
 
 std::expected<std::string, std::string> LightGatewayController::GetStatus() {
-    return Request("GET", "/api/v1/status");
+    return Request(GetEndpoint(), "GET", "/api/v1/status", {}, kHttpTimeoutMs, kStatusWebConnectId);
 }
 
-std::expected<std::string, std::string> LightGatewayController::GetCommandResult(int command_id) {
+std::expected<std::string, std::string> LightGatewayController::GetCommandResult(
+    const Endpoint& endpoint, int command_id, int timeout_ms) {
     if (command_id <= 0) {
         return std::unexpected("command_id 必须是正整数");
     }
-    return Request("GET", "/api/v1/control/result?id=" + std::to_string(command_id));
+    return Request(endpoint, "GET", "/api/v1/control/result?id=" + std::to_string(command_id), {},
+                   timeout_ms);
+}
+
+void LightGatewayController::RunWorker(void* queue) {
+    auto work_queue = static_cast<QueueHandle_t>(queue);
+    for (;;) {
+        std::function<void()>* work = nullptr;
+        if (xQueueReceive(work_queue, &work, portMAX_DELAY) == pdPASS) {
+            std::unique_ptr<std::function<void()>> job(work);
+            (*job)();
+        }
+    }
 }
 
 void LightGatewayController::RegisterTools() {
     if (tools_registered_) {
         return;
     }
+    work_queue_ = xQueueCreate(2, sizeof(std::function<void()>*));
+    if (work_queue_ == nullptr) {
+        ESP_LOGE(TAG, "Failed to create gateway tool queue");
+        return;
+    }
+    if (xTaskCreate(RunWorker, "light_gateway", 6144, work_queue_, 3, nullptr) != pdPASS) {
+        vQueueDelete(work_queue_);
+        work_queue_ = nullptr;
+        ESP_LOGE(TAG, "Failed to create gateway tool worker");
+        return;
+    }
     tools_registered_ = true;
+    const ToolExecutor executor = [this](std::function<void()> work) {
+        auto* job = new (std::nothrow) std::function<void()>(std::move(work));
+        if (job == nullptr || xQueueSend(work_queue_, &job, 0) != pdPASS) {
+            delete job;
+            return false;
+        }
+        return true;
+    };
     auto& server = McpServer::GetInstance();
 
     server.AddTool(
@@ -258,8 +396,8 @@ void LightGatewayController::RegisterTools() {
         "Control office Zigbee lights through the trusted LAN gateway. target must be exit "
         "(出口), planning (企划), meeting (会议室), or all_lights; action must be on or off. "
         "For a generic request such as 开灯 or 关灯 with no named area, always use all_lights. "
-        "A PENDING response only means submitted. Never claim the light changed until a later "
-        "result is CONFIRMED.",
+        "PENDING means submitted but unconfirmed. Only CONFIRMED verifies the light changed. "
+        "If submission is uncertain, check status before retrying.",
         PropertyList({Property("target", kPropertyTypeString).SetMaxLength(24),
                       Property("action", kPropertyTypeString).SetMaxLength(8)}),
         [this](const PropertyList& properties) -> ToolResult {
@@ -269,7 +407,8 @@ void LightGatewayController::RegisterTools() {
                 return std::unexpected(result.error());
             }
             return std::move(*result);
-        });
+        },
+        executor);
 
     server.AddTool(
         "self.office_air_conditioner.control",
@@ -278,7 +417,8 @@ void LightGatewayController::RegisterTools() {
         "ac_group/off. For ac_group, on automatically selects cool from April 30 through "
         "October 31 inclusive by China Standard Time, and heat on all other dates. Explicit "
         "cool or heat requests override the automatic rule. ac1/ac2 only support off. SENT "
-        "means the IR code was transmitted; it does not prove the air conditioner state.",
+        "means the IR code was transmitted; it does not prove the air conditioner state. "
+        "PENDING means submitted but unconfirmed. Do not repeat an uncertain submission.",
         PropertyList({Property("target", kPropertyTypeString).SetMaxLength(24),
                       Property("action", kPropertyTypeString).SetMaxLength(8)}),
         [this](const PropertyList& properties) -> ToolResult {
@@ -288,20 +428,23 @@ void LightGatewayController::RegisterTools() {
                 return std::unexpected(result.error());
             }
             return std::move(*result);
-        });
+        },
+        executor);
 
     server.AddTool(
         "self.office.get_status",
         "Get trustworthy office light states and available BH1750 illuminance and SHT31 "
         "temperature/humidity readings from the LAN gateway. Treat valid=false as unknown and "
         "do not reuse stale values.",
-        PropertyList(), [this](const PropertyList&) -> ToolResult {
-            auto result = GetStatus();
+        PropertyList(),
+        [this](const PropertyList&) -> ToolResult {
+            auto result = Request(GetEndpoint(), "GET", "/api/v1/status");
             if (!result) {
                 return std::unexpected(result.error());
             }
             return std::move(*result);
-        });
+        },
+        executor);
 
     server.AddTool(
         "self.office.get_command_result",
@@ -310,10 +453,12 @@ void LightGatewayController::RegisterTools() {
         "is failure.",
         PropertyList({Property("command_id", kPropertyTypeInteger, 1, INT32_MAX)}),
         [this](const PropertyList& properties) -> ToolResult {
-            auto result = GetCommandResult(properties["command_id"].value<int>());
+            auto result = GetCommandResult(GetEndpoint(), properties["command_id"].value<int>(),
+                                           kHttpTimeoutMs);
             if (!result) {
                 return std::unexpected(result.error());
             }
             return std::move(*result);
-        });
+        },
+        executor);
 }

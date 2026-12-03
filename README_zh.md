@@ -120,6 +120,14 @@
 
 请使用 `release/v6.1` 分支，避免使用 `v6.1` 发布标签；该标签在 ESP32-C3 上存在 Wi-Fi 初始化失败的报告，详见 [#2344](https://github.com/78/xiaozhi-esp32/issues/2344)。切换 SDK 版本后，请在 ESP-IDF 目录执行 `git submodule update --init --recursive`，重新加载其 `export.sh`，并在本项目中执行 `idf.py fullclean` 后重新编译。
 
+### 小智网页的局域网网关设置
+
+使用 `bread-compact-wifi-lcd` 固件时，小智联网后可在 `http://<小智的 IP>:8080` 打开
+**网关设置**。网关地址默认是 `http://192.168.1.195`，请按现场地址填写。保存前长按小智
+的 BOOT 键，并在网页输入屏幕显示的 8 位验证码。验证码有效期为 60 秒，仅能授权一次。
+首次设置或更换网关地址时，请输入网关生成的 64 位局域网 API 密钥。保存后可点击
+**测试/读取状态** 检查连通性。
+
 ### 开发者文档
 
 - [自定义开发板指南](docs/custom-board_zh.md) - 学习如何为小智 AI 创建自定义开发板

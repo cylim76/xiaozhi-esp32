@@ -365,8 +365,10 @@ void McpServer::AddTool(std::unique_ptr<McpTool> tool) {
 }
 
 void McpServer::AddTool(const std::string& name, const std::string& description,
-                        const PropertyList& properties, ToolCallback callback) {
-    AddTool(std::make_unique<McpTool>(name, description, properties, std::move(callback)));
+                        const PropertyList& properties, ToolCallback callback,
+                        ToolExecutor executor) {
+    AddTool(std::make_unique<McpTool>(name, description, properties, std::move(callback),
+                                      std::move(executor)));
 }
 
 void McpServer::AddTool(const std::string& name, const std::string& description,
@@ -741,12 +743,16 @@ void McpServer::DoToolCall(McpRequestContext context, McpTool* tool, const cJSON
             return;
         }
     }
-    // Reuse the existing application task. Context owns ID/vision after input JSON is destroyed.
-    Application::GetInstance().Schedule([this, context = std::move(context), tool,
-                                         arguments = std::move(arguments),
-                                         response_sender = std::move(response_sender)]() {
+    const auto& executor = tool->executor();
+    auto run = [this, context, tool, arguments = std::move(arguments), response_sender,
+                background = static_cast<bool>(executor)]() mutable {
         auto result = tool->Call(arguments, context);
-        if (!result) {
+        auto reply = [this, context = std::move(context),
+                      response_sender = std::move(response_sender), result = std::move(result)]() {
+            if (result) {
+                ReplyResult(context, *result, response_sender);
+                return;
+            }
             if (context.modern) {
                 std::string error = "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":";
                 error += JsonString(result.error().c_str());
@@ -755,8 +761,16 @@ void McpServer::DoToolCall(McpRequestContext context, McpTool* tool, const cJSON
             } else {
                 ReplyError(context, result.error(), response_sender);
             }
-            return;
+        };
+        if (background) {
+            Application::GetInstance().Schedule(std::move(reply));
+        } else {
+            reply();
         }
-        ReplyResult(context, *result, response_sender);
-    });
+    };
+    if (!executor) {
+        Application::GetInstance().Schedule(std::move(run));
+    } else if (!executor(std::move(run))) {
+        ReplyError(context, -32000, "Tool worker unavailable or busy", response_sender);
+    }
 }

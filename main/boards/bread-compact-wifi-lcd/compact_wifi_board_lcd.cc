@@ -123,6 +123,12 @@ private:
     }
 
     void InitializeButtons() {
+        boot_button_.OnLongPress([this]() {
+            Application::GetInstance().Schedule([this]() {
+                const auto code = LightGatewayController::GetInstance().OpenConfigAuthorization();
+                GetDisplay()->ShowNotification("Gateway code: " + code, 20000);
+            });
+        });
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {

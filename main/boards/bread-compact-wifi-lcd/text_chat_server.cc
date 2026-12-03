@@ -28,7 +28,7 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     @media(prefers-color-scheme:dark){body{background:#101418;color:#e8edf2}.app{background:#161b21}header,form,.gateway{border-color:#303740}.gateway{background:#1d232a}.assistant{background:#252c34}textarea,.gateway input{background:#20262d;color:#fff;border-color:#3d4650}.secondary{background:#293544;color:#b9d8f4}}
   </style>
 </head>
-<body><main class="app"><header><h1>小智机器人 · 文字对话</h1><div class="header-tools"><span id="state" class="state">正在连接…</span><button id="gatewayToggle" class="secondary" type="button">网关设置</button></div></header><section id="gateway" class="gateway" hidden><div class="gateway-grid"><label>网关地址<input id="gatewayUrl" maxlength="96" value="http://192.168.1.195"></label><label>局域网 API 密钥<input id="gatewayToken" type="password" maxlength="64" autocomplete="new-password" placeholder="已配置时留空表示保留原密钥"></label><label class="check"><input id="gatewayClear" type="checkbox">清除已保存的密钥</label><div class="gateway-actions"><button id="gatewaySave" type="button">保存</button><button id="gatewayTest" class="secondary" type="button">测试/读取状态</button></div><div id="gatewayResult" class="gateway-result">正在读取配置…</div></div></section><section id="messages"><div class="msg system">此页面直接使用机器人当前绑定的小智智能体。</div></section><form id="form"><textarea id="input" maxlength="1024" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea><button id="send" disabled>发送</button></form></main>
+<body><main class="app"><header><h1>小智机器人 · 文字对话</h1><div class="header-tools"><span id="state" class="state">正在连接…</span><button id="gatewayToggle" class="secondary" type="button">网关设置</button></div></header><section id="gateway" class="gateway" hidden><div class="gateway-grid"><label>网关地址<input id="gatewayUrl" maxlength="96" value="http://192.168.1.195"></label><label>局域网 API 密钥<input id="gatewayToken" type="password" maxlength="64" autocomplete="new-password" placeholder="已配置时留空表示保留原密钥"></label><label>配置验证码（长按小智 BOOT 键，在屏幕上查看，60 秒内有效）<input id="gatewayCode" type="password" maxlength="8" autocomplete="off"></label><label class="check"><input id="gatewayClear" type="checkbox">清除已保存的密钥</label><div class="gateway-actions"><button id="gatewaySave" type="button">保存</button><button id="gatewayTest" class="secondary" type="button">测试/读取状态</button></div><div id="gatewayResult" class="gateway-result">正在读取配置…</div></div></section><section id="messages"><div class="msg system">此页面直接使用机器人当前绑定的小智智能体。</div></section><form id="form"><textarea id="input" maxlength="1024" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea><button id="send" disabled>发送</button></form></main>
 <script>
 const box=document.querySelector('#messages'),input=document.querySelector('#input'),button=document.querySelector('#send'),state=document.querySelector('#state'),gateway=document.querySelector('#gateway'),gatewayResult=document.querySelector('#gatewayResult');let ws,last={role:'',text:'',at:0};
 function add(role,text){const now=Date.now();if(last.role===role&&last.text===text&&now-last.at<2500)return;last={role,text,at:now};const el=document.createElement('div');el.className='msg '+role;el.textContent=text;box.append(el);box.scrollTop=box.scrollHeight}
@@ -36,7 +36,7 @@ function connect(){ws=new WebSocket(`ws://${location.host}/ws`);ws.onopen=()=>{s
 async function gatewayApi(path,options){const r=await fetch(path,options),text=await r.text();let data;try{data=JSON.parse(text)}catch{data={error:text||`HTTP ${r.status}`}}if(!r.ok||data.ok===false)throw new Error(data.error||data.message||`HTTP ${r.status}`);return data}
 async function loadGateway(){try{const x=await gatewayApi('/api/gateway/config');document.querySelector('#gatewayUrl').value=x.base_url;gatewayResult.textContent=x.token_configured?'API 密钥已配置（不会回显）':'尚未配置 API 密钥'}catch(e){gatewayResult.textContent='读取失败：'+e.message}}
 document.querySelector('#gatewayToggle').onclick=()=>{gateway.hidden=!gateway.hidden;if(!gateway.hidden)loadGateway()};
-document.querySelector('#gatewaySave').onclick=async()=>{gatewayResult.textContent='正在保存…';try{const body={base_url:document.querySelector('#gatewayUrl').value.trim(),token:document.querySelector('#gatewayToken').value.trim(),clear_token:document.querySelector('#gatewayClear').checked};await gatewayApi('/api/gateway/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});document.querySelector('#gatewayToken').value='';document.querySelector('#gatewayClear').checked=false;gatewayResult.textContent='保存成功';await loadGateway()}catch(e){gatewayResult.textContent='保存失败：'+e.message}};
+document.querySelector('#gatewaySave').onclick=async()=>{gatewayResult.textContent='正在保存…';try{const body={base_url:document.querySelector('#gatewayUrl').value.trim(),token:document.querySelector('#gatewayToken').value.trim(),authorization:document.querySelector('#gatewayCode').value.trim(),clear_token:document.querySelector('#gatewayClear').checked};await gatewayApi('/api/gateway/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});document.querySelector('#gatewayToken').value='';document.querySelector('#gatewayClear').checked=false;gatewayResult.textContent='保存成功';await loadGateway()}catch(e){gatewayResult.textContent='保存失败：'+e.message}finally{document.querySelector('#gatewayCode').value=''}};
 document.querySelector('#gatewayTest').onclick=async()=>{gatewayResult.textContent='正在连接网关…';try{const x=await gatewayApi('/api/gateway/status');gatewayResult.textContent=JSON.stringify(x,null,2)}catch(e){gatewayResult.textContent='连接失败：'+e.message}};
 document.querySelector('#form').onsubmit=e=>{e.preventDefault();const text=input.value.trim();if(!text||ws.readyState!==1)return;ws.send(JSON.stringify({type:'chat',text}));add('user',text);input.value='';input.focus()};input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();button.click()}};connect();
 </script></body></html>)html";
@@ -153,6 +153,8 @@ esp_err_t TextChatServer::GatewayConfigPostHandler(httpd_req_t* req) {
     free(buffer);
     const cJSON* base_url = root ? cJSON_GetObjectItem(root, "base_url") : nullptr;
     const cJSON* token = root ? cJSON_GetObjectItem(root, "token") : nullptr;
+    const cJSON* authorization =
+        root ? cJSON_GetObjectItemCaseSensitive(root, "authorization") : nullptr;
     const cJSON* clear_token = root ? cJSON_GetObjectItem(root, "clear_token") : nullptr;
     if (!cJSON_IsString(base_url) || (token != nullptr && !cJSON_IsString(token)) ||
         (clear_token != nullptr && !cJSON_IsBool(clear_token))) {
@@ -160,9 +162,18 @@ esp_err_t TextChatServer::GatewayConfigPostHandler(httpd_req_t* req) {
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, R"({"ok":false,"error":"无效的网关配置"})");
     }
-    auto result = LightGatewayController::GetInstance().UpdateConfig(
-        base_url->valuestring, cJSON_IsString(token) ? token->valuestring : "",
-        cJSON_IsTrue(clear_token));
+    auto& gateway = LightGatewayController::GetInstance();
+    if (!cJSON_IsString(authorization) ||
+        !gateway.AuthorizeConfigUpdate(authorization->valuestring)) {
+        cJSON_Delete(root);
+        httpd_resp_set_status(req, "403 Forbidden");
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_sendstr(
+            req, R"({"ok":false,"error":"验证码无效或已过期，请长按小智 BOOT 键获取验证码"})");
+    }
+    auto result =
+        gateway.UpdateConfig(base_url->valuestring, cJSON_IsString(token) ? token->valuestring : "",
+                             cJSON_IsTrue(clear_token));
     cJSON_Delete(root);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
