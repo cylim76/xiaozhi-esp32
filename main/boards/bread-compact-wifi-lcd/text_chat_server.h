@@ -1,0 +1,29 @@
+#ifndef TEXT_CHAT_SERVER_H
+#define TEXT_CHAT_SERVER_H
+
+#include <esp_http_server.h>
+
+#include <cstdint>
+#include <string>
+
+class TextChatServer {
+public:
+    static TextChatServer& GetInstance();
+
+    bool Start(uint16_t port = 8080);
+    void PublishMessage(const char* role, const std::string& text);
+
+private:
+    TextChatServer() = default;
+    ~TextChatServer() = default;
+    TextChatServer(const TextChatServer&) = delete;
+    TextChatServer& operator=(const TextChatServer&) = delete;
+
+    static esp_err_t IndexHandler(httpd_req_t* req);
+    static esp_err_t WebSocketHandler(httpd_req_t* req);
+    static void BroadcastJob(void* arg);
+
+    httpd_handle_t server_handle_ = nullptr;
+};
+
+#endif  // TEXT_CHAT_SERVER_H

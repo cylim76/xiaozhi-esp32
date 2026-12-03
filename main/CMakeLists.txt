@@ -1198,6 +1198,9 @@ endif()
 if(IDF_TARGET STREQUAL "esp32s3")
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA esp_driver_usb_serial_jtag)
 endif()
+if(CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD)
+    list(APPEND MAIN_PRIV_REQUIRES_EXTRA esp_http_server)
+endif()
 idf_component_register(SRCS ${SOURCES}
                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS}
                     INCLUDE_DIRS ${INCLUDE_DIRS}

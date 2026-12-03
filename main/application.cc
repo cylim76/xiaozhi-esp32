@@ -1,4 +1,8 @@
 #include "application.h"
+
+#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+#include "boards/bread-compact-wifi-lcd/text_chat_server.h"
+#endif
 #include "assets.h"
 #include "assets/lang_config.h"
 #include "audio_codec.h"
@@ -317,6 +321,10 @@ void Application::Run() {
 void Application::HandleNetworkConnectedEvent() {
     ESP_LOGI(TAG, "Network connected");
     auto state = GetDeviceState();
+
+#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+    TextChatServer::GetInstance().Start();
+#endif
 
     if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
         // Network is ready, start activation
@@ -678,6 +686,9 @@ void Application::InitializeProtocol() {
             } else if (strcmp(state->valuestring, "sentence_start") == 0) {
                 auto text = cJSON_GetObjectItem(root, "text");
                 if (cJSON_IsString(text)) {
+#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+                    TextChatServer::GetInstance().PublishMessage("assistant", text->valuestring);
+#endif
                     std::vector<TextGlyph> glyphs;
                     uint8_t bpp = 0;
                     if (!TextGlyphPayload::Parse(root, glyphs, bpp)) {
@@ -814,6 +825,73 @@ void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVEN
 void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_START_LISTENING); }
 
 void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
+
+void Application::SendTextInput(std::string text) {
+    Schedule([this, text = std::move(text)]() mutable { BeginTextInput(std::move(text)); });
+}
+
+void Application::BeginTextInput(std::string text) {
+    if (!protocol_ || text.empty()) {
+        return;
+    }
+
+    auto state = GetDeviceState();
+    if (state == kDeviceStateNotifying) {
+        StopNotification();
+        state = GetDeviceState();
+    }
+    if (state == kDeviceStateSpeaking) {
+        AbortSpeaking(kAbortReasonNone);
+        SetDeviceState(kDeviceStateIdle);
+        state = GetDeviceState();
+    } else if (state == kDeviceStateListening) {
+        protocol_->SendStopListening();
+        SetDeviceState(kDeviceStateIdle);
+        state = GetDeviceState();
+    }
+
+    if (state != kDeviceStateIdle) {
+        ESP_LOGW(TAG, "Ignoring text input while device state is %d", static_cast<int>(state));
+#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+        TextChatServer::GetInstance().PublishMessage("system", "机器人正在启动或升级，请稍后再试。");
+#endif
+        return;
+    }
+
+    text_input_active_ = true;
+    listening_mode_ = kListeningModeManualStop;
+    if (!SetDeviceState(kDeviceStateConnecting)) {
+        text_input_active_ = false;
+        return;
+    }
+    Schedule([this, text = std::move(text)]() mutable { ContinueTextInput(std::move(text)); });
+}
+
+void Application::ContinueTextInput(std::string text) {
+    if (GetDeviceState() != kDeviceStateConnecting || !protocol_) {
+        text_input_active_ = false;
+        return;
+    }
+
+    Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+    if (!protocol_->IsAudioChannelOpened() && !protocol_->OpenAudioChannel()) {
+        text_input_active_ = false;
+        SetDeviceState(kDeviceStateIdle);
+#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+        TextChatServer::GetInstance().PublishMessage("system", "无法连接小智服务，请检查网络后重试。");
+#endif
+        return;
+    }
+
+    SetListeningMode(kListeningModeManualStop);
+    if (!protocol_->SendTextInput(text)) {
+        text_input_active_ = false;
+        SetDeviceState(kDeviceStateIdle);
+#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+        TextChatServer::GetInstance().PublishMessage("system", "文字消息发送失败，请重试。");
+#endif
+    }
+}
 
 void Application::HandleToggleChatEvent() {
     auto state = GetDeviceState();
@@ -1045,6 +1123,7 @@ void Application::HandleStateChangedEvent() {
     switch (new_state) {
         case kDeviceStateUnknown:
         case kDeviceStateIdle:
+            text_input_active_ = false;
             // Keep a just-raised network error visible. SetDeviceState(idle)
             // queues STATE_CHANGED after Alert(), and the idle handler would
             // otherwise wipe the status, emotion, and chat message.
@@ -1065,6 +1144,12 @@ void Application::HandleStateChangedEvent() {
         case kDeviceStateListening:
             display->SetStatus(Lang::Strings::LISTENING);
             display->SetEmotion("neutral");
+
+            if (text_input_active_) {
+                audio_service_.EnableVoiceProcessing(false);
+                audio_service_.EnableWakeWordDetection(false);
+                break;
+            }
 
             // Make sure the audio processor is running
             if (play_popup_on_listening_ || !audio_service_.IsAudioProcessorRunning()) {
