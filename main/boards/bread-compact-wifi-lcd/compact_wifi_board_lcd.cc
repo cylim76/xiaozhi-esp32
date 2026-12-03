@@ -5,8 +5,8 @@
 #include "application.h"
 #include "button.h"
 #include "config.h"
+#include "light_gateway_controller.h"
 #include "mcp_server.h"
-#include "lamp_controller.h"
 #include "led/single_led.h"
 
 #include <esp_log.h>
@@ -135,7 +135,7 @@ private:
 
     // 物联网初始化，添加对 AI 可见设备
     void InitializeTools() {
-        static LampController lamp(LAMP_GPIO);
+        LightGatewayController::GetInstance().RegisterTools();
     }
 
 public:

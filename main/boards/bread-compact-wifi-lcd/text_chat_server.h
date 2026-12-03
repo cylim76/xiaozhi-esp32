@@ -21,6 +21,9 @@ private:
 
     static esp_err_t IndexHandler(httpd_req_t* req);
     static esp_err_t WebSocketHandler(httpd_req_t* req);
+    static esp_err_t GatewayConfigGetHandler(httpd_req_t* req);
+    static esp_err_t GatewayConfigPostHandler(httpd_req_t* req);
+    static esp_err_t GatewayStatusHandler(httpd_req_t* req);
     static void BroadcastJob(void* arg);
 
     httpd_handle_t server_handle_ = nullptr;
