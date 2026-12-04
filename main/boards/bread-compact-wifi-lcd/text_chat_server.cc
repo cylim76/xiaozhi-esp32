@@ -28,13 +28,13 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     header{padding:14px 18px;border-bottom:1px solid #e5e9ee;display:flex;justify-content:space-between;align-items:center;gap:12px}h1{font-size:19px;margin:0}.header-tools{display:flex;align-items:center;gap:8px}.state{font-size:13px;color:#667085}.online{color:#17803d}
     #messages{flex:1;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:12px}.msg{max-width:82%;padding:10px 13px;border-radius:14px;line-height:1.55;white-space:pre-wrap;word-break:break-word}.assistant{align-self:flex-start;background:#edf1f5}.user{align-self:flex-end;background:#1677ff;color:#fff}.system{align-self:center;background:transparent;color:#7b8490;font-size:13px;text-align:center}
     form{display:flex;gap:10px;padding:14px;border-top:1px solid #e5e9ee}textarea{flex:1;resize:none;min-height:44px;max-height:120px;padding:11px;border:1px solid #ccd3db;border-radius:11px;font:inherit}button{border:0;border-radius:9px;background:#1677ff;color:white;font-weight:600;padding:9px 12px}button:disabled{opacity:.45}form button{width:76px;border-radius:11px}.secondary{background:#e8eef7;color:#24527a;font-size:12px}.icon-button{width:36px;height:36px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:20px;line-height:1}.icon-button[aria-pressed="true"]{background:#b42318;color:#fff}.gateway{padding:14px 18px;max-height:58dvh;overflow:auto;background:#f8fafc;border-bottom:1px solid #e5e9ee}.gateway-grid{display:grid;grid-template-columns:1fr;gap:9px}.gateway label{font-size:12px;color:#667085}.gateway input{box-sizing:border-box;width:100%;margin-top:4px;padding:9px;border:1px solid #ccd3db;border-radius:8px;font:inherit}.gateway-actions{display:flex;align-items:center;gap:8px}.gateway-result{font-size:12px;color:#667085;white-space:pre-wrap;word-break:break-word}.danger{background:#b42318}.check{display:flex;align-items:center;gap:6px}.check input{width:auto;margin:0}
-    .gateway select{box-sizing:border-box;width:100%;margin-top:4px;padding:9px;border:1px solid #ccd3db;border-radius:8px;font:inherit;background:#fff}.section-title{font-weight:700;font-size:14px}.section-divider{height:1px;background:#dfe5ec;margin:5px 0}.hint{font-size:12px;color:#667085}
+    .gateway select{box-sizing:border-box;width:100%;margin-top:4px;padding:9px;border:1px solid #ccd3db;border-radius:8px;font:inherit;background:#fff}.section-title{font-weight:700;font-size:14px}.section-divider{height:1px;background:#dfe5ec;margin:5px 0}.hint{font-size:12px;color:#667085}.volume-row{display:flex;align-items:center;gap:12px}.gateway .volume-row input[type="range"]{flex:1;width:auto;margin:0;padding:0;border:0}.volume-value{min-width:3.5em;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
     @media(prefers-color-scheme:dark){body{background:#101418;color:#e8edf2}.app{background:#161b21}header,form,.gateway{border-color:#303740}.gateway{background:#1d232a}.assistant{background:#252c34}textarea,.gateway input,.gateway select{background:#20262d;color:#fff;border-color:#3d4650}.section-divider{background:#303740}.secondary{background:#293544;color:#b9d8f4}}
   </style>
 </head>
-<body><main class="app"><header><h1>小智机器人 · 文字对话</h1><div class="header-tools"><span id="state" class="state">正在连接…</span><button id="muteToggle" class="secondary icon-button" type="button" title="静音" aria-label="静音" aria-pressed="false" disabled>🔊</button><button id="gatewayToggle" class="secondary icon-button" type="button" title="设置" aria-label="设置">⚙</button></div></header><section id="gateway" class="gateway" hidden><div class="gateway-grid"><div class="section-title">唤醒词设置</div><label>启用的离线唤醒词<select id="wakeWordMode"><option value="both">你好小智 + Hi ESP</option><option value="chinese">仅“你好小智”</option><option value="english">仅“Hi ESP”</option></select></label><div class="gateway-actions"><button id="wakeWordSave" type="button">保存唤醒词</button></div><div id="wakeWordResult" class="gateway-result">正在读取唤醒词设置…</div><div class="hint">修改后立即生效，断电重启后仍会保留。</div><div class="section-divider"></div><div class="section-title">Zigbee 网关设置</div><label>网关地址<input id="gatewayUrl" maxlength="96" value="http://192.168.1.195"></label><label>局域网 API 密钥<input id="gatewayToken" type="password" maxlength="64" autocomplete="new-password" placeholder="已配置时留空表示保留原密钥"></label><label>配置验证码（长按小智 BOOT 键，在屏幕上查看，60 秒内有效）<input id="gatewayCode" type="password" maxlength="8" autocomplete="off"></label><label class="check"><input id="gatewayClear" type="checkbox">清除已保存的密钥</label><div class="gateway-actions"><button id="gatewaySave" type="button">保存网关</button><button id="gatewayTest" class="secondary" type="button">测试/读取状态</button></div><div id="gatewayResult" class="gateway-result">正在读取配置…</div></div></section><section id="messages"><div class="msg system">此页面直接使用机器人当前绑定的小智智能体。</div></section><form id="form"><textarea id="input" maxlength="1024" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea><button id="send" disabled>发送</button></form></main>
+<body><main class="app"><header><h1>小智机器人 · 文字对话</h1><div class="header-tools"><span id="state" class="state">正在连接…</span><button id="muteToggle" class="secondary icon-button" type="button" title="静音" aria-label="静音" aria-pressed="false" disabled>🔊</button><button id="gatewayToggle" class="secondary icon-button" type="button" title="设置" aria-label="设置">⚙</button></div></header><section id="gateway" class="gateway" hidden><div class="gateway-grid"><div class="section-title">音量设置</div><div class="volume-row"><input id="volumeSlider" type="range" min="0" max="100" step="1" value="70" aria-label="扬声器音量" disabled><span id="volumeValue" class="volume-value">70%</span></div><div class="hint">0% 等同静音；调到大于 0% 会自动解除静音。</div><div class="section-divider"></div><div class="section-title">唤醒词设置</div><label>启用的离线唤醒词<select id="wakeWordMode"><option value="both">你好小智 + Hi ESP</option><option value="chinese">仅“你好小智”</option><option value="english">仅“Hi ESP”</option></select></label><div class="gateway-actions"><button id="wakeWordSave" type="button">保存唤醒词</button></div><div id="wakeWordResult" class="gateway-result">正在读取唤醒词设置…</div><div class="hint">修改后立即生效，断电重启后仍会保留。</div><div class="section-divider"></div><div class="section-title">Zigbee 网关设置</div><label>网关地址<input id="gatewayUrl" maxlength="96" value="http://192.168.1.195"></label><label>局域网 API 密钥<input id="gatewayToken" type="password" maxlength="64" autocomplete="new-password" placeholder="已配置时留空表示保留原密钥"></label><label>配置验证码（长按小智 BOOT 键，在屏幕上查看，60 秒内有效）<input id="gatewayCode" type="password" maxlength="8" autocomplete="off"></label><label class="check"><input id="gatewayClear" type="checkbox">清除已保存的密钥</label><div class="gateway-actions"><button id="gatewaySave" type="button">保存网关</button><button id="gatewayTest" class="secondary" type="button">测试/读取状态</button></div><div id="gatewayResult" class="gateway-result">正在读取配置…</div></div></section><section id="messages"><div class="msg system">此页面直接使用机器人当前绑定的小智智能体。</div></section><form id="form"><textarea id="input" maxlength="1024" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea><button id="send" disabled>发送</button></form></main>
 <script>
-const box=document.querySelector('#messages'),input=document.querySelector('#input'),button=document.querySelector('#send'),state=document.querySelector('#state'),gateway=document.querySelector('#gateway'),gatewayResult=document.querySelector('#gatewayResult'),muteButton=document.querySelector('#muteToggle'),wakeWordSelect=document.querySelector('#wakeWordMode'),wakeWordResult=document.querySelector('#wakeWordResult');let ws,assistantReply=null,audioMuted=false,last={role:'',text:'',at:0};
+const box=document.querySelector('#messages'),input=document.querySelector('#input'),button=document.querySelector('#send'),state=document.querySelector('#state'),gateway=document.querySelector('#gateway'),gatewayResult=document.querySelector('#gatewayResult'),muteButton=document.querySelector('#muteToggle'),volumeSlider=document.querySelector('#volumeSlider'),volumeValue=document.querySelector('#volumeValue'),wakeWordSelect=document.querySelector('#wakeWordMode'),wakeWordResult=document.querySelector('#wakeWordResult');let ws,assistantReply=null,audioMuted=false,last={role:'',text:'',at:0};
 function appendBubble(role,text){
     const el=document.createElement('div');
     el.className='msg '+role;
@@ -75,7 +75,13 @@ function receiveMessage(message){
     }
     if(message.type==='audio_state'){
         muteButton.disabled=false;
+        volumeSlider.disabled=false;
         if(message.error){add('system','音频设置失败：'+message.error);return;}
+        if(Number.isFinite(message.volume)){
+            const volume=Math.max(0,Math.min(100,Math.round(message.volume)));
+            volumeSlider.value=String(volume);
+            volumeValue.textContent=volume+'%';
+        }
         audioMuted=message.muted===true;
         muteButton.textContent=audioMuted?'🔇':'🔊';
         muteButton.title=audioMuted?'解除静音':'静音';
@@ -98,7 +104,7 @@ function receiveMessage(message){
 function connect(){
     ws=new WebSocket(`ws://${location.host}/ws`);
     ws.onopen=()=>{state.textContent='已连接';state.classList.add('online');button.disabled=false;ws.send(JSON.stringify({type:'audio_state'}));ws.send(JSON.stringify({type:'wake_word_state'}))};
-    ws.onclose=()=>{assistantReply=null;state.textContent='连接断开，正在重试…';state.classList.remove('online');button.disabled=true;muteButton.disabled=true;setTimeout(connect,1500)};
+    ws.onclose=()=>{assistantReply=null;state.textContent='连接断开，正在重试…';state.classList.remove('online');button.disabled=true;muteButton.disabled=true;volumeSlider.disabled=true;setTimeout(connect,1500)};
     ws.onerror=()=>ws.close();
     ws.onmessage=e=>{try{receiveMessage(JSON.parse(e.data))}catch{}};
 }
@@ -109,6 +115,8 @@ document.querySelector('#wakeWordSave').onclick=()=>{if(!ws||ws.readyState!==1)r
 document.querySelector('#gatewaySave').onclick=async()=>{gatewayResult.textContent='正在保存…';try{const body={base_url:document.querySelector('#gatewayUrl').value.trim(),token:document.querySelector('#gatewayToken').value.trim(),authorization:document.querySelector('#gatewayCode').value.trim(),clear_token:document.querySelector('#gatewayClear').checked};await gatewayApi('/api/gateway/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});document.querySelector('#gatewayToken').value='';document.querySelector('#gatewayClear').checked=false;gatewayResult.textContent='保存成功';await loadGateway()}catch(e){gatewayResult.textContent='保存失败：'+e.message}finally{document.querySelector('#gatewayCode').value=''}};
 document.querySelector('#gatewayTest').onclick=async()=>{gatewayResult.textContent='正在连接网关…';try{const x=await gatewayApi('/api/gateway/status');gatewayResult.textContent=JSON.stringify(x,null,2)}catch(e){gatewayResult.textContent='连接失败：'+e.message}};
 muteButton.onclick=()=>{if(!ws||ws.readyState!==1)return;muteButton.disabled=true;ws.send(JSON.stringify({type:'set_muted',muted:!audioMuted}));setTimeout(()=>{if(muteButton.disabled&&ws.readyState===1)ws.send(JSON.stringify({type:'audio_state'}))},1000)};
+volumeSlider.oninput=()=>{volumeValue.textContent=volumeSlider.value+'%'};
+volumeSlider.onchange=()=>{if(!ws||ws.readyState!==1)return;const volume=Number(volumeSlider.value);volumeSlider.disabled=true;ws.send(JSON.stringify({type:'set_volume',volume}));setTimeout(()=>{if(volumeSlider.disabled&&ws.readyState===1)ws.send(JSON.stringify({type:'audio_state'}))},1000)};
 document.querySelector('#form').onsubmit=e=>{e.preventDefault();const text=input.value.trim();if(!text||ws.readyState!==1)return;ws.send(JSON.stringify({type:'chat',text}));add('user',text);input.value='';input.focus()};input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();button.click()}};connect();
 </script></body></html>)html";
 
@@ -222,6 +230,21 @@ esp_err_t TextChatServer::WebSocketHandler(httpd_req_t* req) {
         cJSON_Delete(root);
         Application::GetInstance().Schedule([should_mute]() {
             TextChatServer::GetInstance().SetMuted(should_mute);
+        });
+        return ESP_OK;
+    }
+
+    if (strcmp(type->valuestring, "set_volume") == 0) {
+        const cJSON* volume = cJSON_GetObjectItem(root, "volume");
+        if (!cJSON_IsNumber(volume) || volume->valuedouble < 0 || volume->valuedouble > 100 ||
+            volume->valuedouble != volume->valueint) {
+            cJSON_Delete(root);
+            return ESP_ERR_INVALID_ARG;
+        }
+        const int output_volume = volume->valueint;
+        cJSON_Delete(root);
+        Application::GetInstance().Schedule([output_volume]() {
+            TextChatServer::GetInstance().SetVolume(output_volume);
         });
         return ESP_OK;
     }
@@ -466,6 +489,21 @@ void TextChatServer::SetMuted(bool muted) {
         codec->SetOutputVolume(restored_volume);
     }
 
+    PublishAudioState();
+}
+
+void TextChatServer::SetVolume(int volume) {
+    AudioCodec* codec = Board::GetInstance().GetAudioCodec();
+    if (codec == nullptr) {
+        PublishAudioState("当前硬件没有可用的音频输出");
+        return;
+    }
+
+    const int safe_volume = volume < 0 ? 0 : (volume > 100 ? 100 : volume);
+    codec->SetOutputVolume(safe_volume);
+    if (safe_volume > 0) {
+        unmuted_volume_ = safe_volume;
+    }
     PublishAudioState();
 }
 

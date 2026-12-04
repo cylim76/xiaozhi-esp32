@@ -27,6 +27,7 @@ private:
     static void BroadcastJob(void* arg);
 
     void SetMuted(bool muted);
+    void SetVolume(int volume);
     void PublishAudioState(const char* error = nullptr);
     void PublishWakeWordState(const char* error = nullptr);
 
