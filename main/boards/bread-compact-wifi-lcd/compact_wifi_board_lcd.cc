@@ -141,6 +141,19 @@ private:
 
     // 物联网初始化，添加对 AI 可见设备
     void InitializeTools() {
+        McpServer::GetInstance().AddTool(
+            "self.audio_speaker.stop",
+            "Immediately stop the current music, audio playback, spoken response, and active "
+            "conversation. Use this tool whenever the user says 停止播放、停止音乐、别放了、"
+            "停下来、安静、stop music, or stop playing. This stops only the current playback; "
+            "the wake word remains available for the next request.",
+            PropertyList(), [](const PropertyList&) -> ReturnValue {
+                // Tool calls run on the application task. Defer the stop one turn so the MCP
+                // success response is sent before the audio channel is closed.
+                auto& app = Application::GetInstance();
+                app.Schedule([&app]() { app.StopCurrentPlayback(false); });
+                return true;
+            });
         LightGatewayController::GetInstance().RegisterTools();
     }
 

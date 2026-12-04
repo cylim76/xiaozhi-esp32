@@ -852,6 +852,50 @@ void Application::SetMicrophoneStandby(bool standby) {
     ESP_LOGI(TAG, "Microphone standby: %s", standby ? "on" : "off");
 }
 
+void Application::StopCurrentPlayback(bool enter_standby) {
+    ESP_LOGI(TAG, "Stopping playback and conversation%s",
+             enter_standby ? "; entering standby" : "");
+
+    // Set standby before changing state so the idle-state handler cannot briefly restart the
+    // wake-word detector while the stop operation is still in progress.
+    if (enter_standby) {
+        microphone_standby_.store(true);
+    }
+    text_input_active_ = false;
+    pending_listening_start_ = false;
+    play_popup_on_listening_ = false;
+    aborted_ = true;
+
+    auto state = GetDeviceState();
+    if (state == kDeviceStateNotifying || notify_player_.IsBusy()) {
+        StopNotification();
+    }
+
+    if (protocol_ && protocol_->IsAudioChannelOpened()) {
+        if (state == kDeviceStateSpeaking) {
+            protocol_->SendAbortSpeaking(kAbortReasonNone);
+        } else if (state == kDeviceStateListening) {
+            protocol_->SendStopListening();
+        }
+        // Closing the channel also prevents delayed TTS/audio packets from restarting playback.
+        protocol_->CloseAudioChannel();
+    }
+
+    audio_service_.EnableVoiceProcessing(false);
+    audio_service_.ResetDecoder();
+    while (audio_service_.PopPacketFromSendQueue()) {
+        // Discard microphone audio belonging to the cancelled request.
+    }
+
+    state = GetDeviceState();
+    if (state == kDeviceStateConnecting || state == kDeviceStateListening ||
+        state == kDeviceStateSpeaking || state == kDeviceStateNotifying) {
+        SetDeviceState(kDeviceStateIdle);
+    } else if (state == kDeviceStateIdle) {
+        audio_service_.EnableWakeWordDetection(!IsMicrophoneStandby());
+    }
+}
+
 void Application::SendTextInput(std::string text) {
     Schedule([this, text = std::move(text)]() mutable { BeginTextInput(std::move(text)); });
 }

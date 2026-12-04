@@ -112,6 +112,9 @@ public:
     void StopListening();
     void SendTextInput(std::string text);
     void SetMicrophoneStandby(bool standby);
+    // Stop notification/music, speech and the active conversation. When enter_standby is true,
+    // also disable the microphone and wake-word detector until the user resumes them.
+    void StopCurrentPlayback(bool enter_standby = false);
     bool IsMicrophoneStandby() const { return microphone_standby_.load(); }
     void BeginCriticalAction() { critical_action_count_.fetch_add(1); }
     void EndCriticalAction() { critical_action_count_.fetch_sub(1); }
