@@ -28,6 +28,7 @@ private:
 
     void SetMuted(bool muted);
     void PublishAudioState(const char* error = nullptr);
+    void PublishWakeWordState(const char* error = nullptr);
 
     httpd_handle_t server_handle_ = nullptr;
     int unmuted_volume_ = 70;

@@ -1,4 +1,5 @@
 #include "audio_service.h"
+#include "wake_word_settings.h"
 #include <esp_log.h>
 #include <cstring>
 
@@ -94,6 +95,12 @@ void AudioService::Initialize(AudioCodec* codec) {
         }
     });
     audio_engine_->OnWakeWordDetected([this](const std::string& wake_word) {
+        if (!WakeWordSettings::GetInstance().IsAllowed(wake_word)) {
+            ESP_LOGI(TAG, "Ignoring disabled wake word: %s", wake_word.c_str());
+            audio_engine_->EnableWakeWordDetection(true);
+            xEventGroupSetBits(event_group_, AS_EVENT_WAKE_WORD_RUNNING);
+            return;
+        }
         xEventGroupClearBits(event_group_, AS_EVENT_WAKE_WORD_RUNNING);
         if (callbacks_.on_wake_word_detected) {
             callbacks_.on_wake_word_detected(wake_word);
@@ -651,7 +658,10 @@ const std::string& AudioService::GetLastWakeWord() const {
 }
 
 std::vector<std::string> AudioService::GetWakeWords() const {
-    return audio_engine_initialized_ ? audio_engine_->GetWakeWords() : std::vector<std::string>{};
+    if (!audio_engine_initialized_) {
+        return {};
+    }
+    return WakeWordSettings::GetInstance().Filter(audio_engine_->GetWakeWords());
 }
 
 std::unique_ptr<AudioStreamPacket> AudioService::PopWakeWordPacket() {

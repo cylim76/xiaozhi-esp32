@@ -1,6 +1,7 @@
 #include "text_chat_server.h"
 
 #include "application.h"
+#include "audio/wake_word_settings.h"
 #include "audio_codec.h"
 #include "board.h"
 #include "light_gateway_controller.h"
@@ -26,13 +27,14 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     body{margin:0;background:#f4f6f8;color:#18212b}.app{max-width:760px;height:100dvh;margin:auto;display:flex;flex-direction:column;background:#fff}
     header{padding:14px 18px;border-bottom:1px solid #e5e9ee;display:flex;justify-content:space-between;align-items:center;gap:12px}h1{font-size:19px;margin:0}.header-tools{display:flex;align-items:center;gap:8px}.state{font-size:13px;color:#667085}.online{color:#17803d}
     #messages{flex:1;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:12px}.msg{max-width:82%;padding:10px 13px;border-radius:14px;line-height:1.55;white-space:pre-wrap;word-break:break-word}.assistant{align-self:flex-start;background:#edf1f5}.user{align-self:flex-end;background:#1677ff;color:#fff}.system{align-self:center;background:transparent;color:#7b8490;font-size:13px;text-align:center}
-    form{display:flex;gap:10px;padding:14px;border-top:1px solid #e5e9ee}textarea{flex:1;resize:none;min-height:44px;max-height:120px;padding:11px;border:1px solid #ccd3db;border-radius:11px;font:inherit}button{border:0;border-radius:9px;background:#1677ff;color:white;font-weight:600;padding:9px 12px}button:disabled{opacity:.45}form button{width:76px;border-radius:11px}.secondary{background:#e8eef7;color:#24527a;font-size:12px}.icon-button{width:36px;height:36px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:20px;line-height:1}.icon-button[aria-pressed="true"]{background:#b42318;color:#fff}.gateway{padding:14px 18px;background:#f8fafc;border-bottom:1px solid #e5e9ee}.gateway-grid{display:grid;grid-template-columns:1fr;gap:9px}.gateway label{font-size:12px;color:#667085}.gateway input{box-sizing:border-box;width:100%;margin-top:4px;padding:9px;border:1px solid #ccd3db;border-radius:8px;font:inherit}.gateway-actions{display:flex;align-items:center;gap:8px}.gateway-result{font-size:12px;color:#667085;white-space:pre-wrap;word-break:break-word}.danger{background:#b42318}.check{display:flex;align-items:center;gap:6px}.check input{width:auto;margin:0}
-    @media(prefers-color-scheme:dark){body{background:#101418;color:#e8edf2}.app{background:#161b21}header,form,.gateway{border-color:#303740}.gateway{background:#1d232a}.assistant{background:#252c34}textarea,.gateway input{background:#20262d;color:#fff;border-color:#3d4650}.secondary{background:#293544;color:#b9d8f4}}
+    form{display:flex;gap:10px;padding:14px;border-top:1px solid #e5e9ee}textarea{flex:1;resize:none;min-height:44px;max-height:120px;padding:11px;border:1px solid #ccd3db;border-radius:11px;font:inherit}button{border:0;border-radius:9px;background:#1677ff;color:white;font-weight:600;padding:9px 12px}button:disabled{opacity:.45}form button{width:76px;border-radius:11px}.secondary{background:#e8eef7;color:#24527a;font-size:12px}.icon-button{width:36px;height:36px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:20px;line-height:1}.icon-button[aria-pressed="true"]{background:#b42318;color:#fff}.gateway{padding:14px 18px;max-height:58dvh;overflow:auto;background:#f8fafc;border-bottom:1px solid #e5e9ee}.gateway-grid{display:grid;grid-template-columns:1fr;gap:9px}.gateway label{font-size:12px;color:#667085}.gateway input{box-sizing:border-box;width:100%;margin-top:4px;padding:9px;border:1px solid #ccd3db;border-radius:8px;font:inherit}.gateway-actions{display:flex;align-items:center;gap:8px}.gateway-result{font-size:12px;color:#667085;white-space:pre-wrap;word-break:break-word}.danger{background:#b42318}.check{display:flex;align-items:center;gap:6px}.check input{width:auto;margin:0}
+    .gateway select{box-sizing:border-box;width:100%;margin-top:4px;padding:9px;border:1px solid #ccd3db;border-radius:8px;font:inherit;background:#fff}.section-title{font-weight:700;font-size:14px}.section-divider{height:1px;background:#dfe5ec;margin:5px 0}.hint{font-size:12px;color:#667085}
+    @media(prefers-color-scheme:dark){body{background:#101418;color:#e8edf2}.app{background:#161b21}header,form,.gateway{border-color:#303740}.gateway{background:#1d232a}.assistant{background:#252c34}textarea,.gateway input,.gateway select{background:#20262d;color:#fff;border-color:#3d4650}.section-divider{background:#303740}.secondary{background:#293544;color:#b9d8f4}}
   </style>
 </head>
-<body><main class="app"><header><h1>小智机器人 · 文字对话</h1><div class="header-tools"><span id="state" class="state">正在连接…</span><button id="muteToggle" class="secondary icon-button" type="button" title="静音" aria-label="静音" aria-pressed="false" disabled>🔊</button><button id="gatewayToggle" class="secondary icon-button" type="button" title="网关设置" aria-label="网关设置">⚙</button></div></header><section id="gateway" class="gateway" hidden><div class="gateway-grid"><label>网关地址<input id="gatewayUrl" maxlength="96" value="http://192.168.1.195"></label><label>局域网 API 密钥<input id="gatewayToken" type="password" maxlength="64" autocomplete="new-password" placeholder="已配置时留空表示保留原密钥"></label><label>配置验证码（长按小智 BOOT 键，在屏幕上查看，60 秒内有效）<input id="gatewayCode" type="password" maxlength="8" autocomplete="off"></label><label class="check"><input id="gatewayClear" type="checkbox">清除已保存的密钥</label><div class="gateway-actions"><button id="gatewaySave" type="button">保存</button><button id="gatewayTest" class="secondary" type="button">测试/读取状态</button></div><div id="gatewayResult" class="gateway-result">正在读取配置…</div></div></section><section id="messages"><div class="msg system">此页面直接使用机器人当前绑定的小智智能体。</div></section><form id="form"><textarea id="input" maxlength="1024" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea><button id="send" disabled>发送</button></form></main>
+<body><main class="app"><header><h1>小智机器人 · 文字对话</h1><div class="header-tools"><span id="state" class="state">正在连接…</span><button id="muteToggle" class="secondary icon-button" type="button" title="静音" aria-label="静音" aria-pressed="false" disabled>🔊</button><button id="gatewayToggle" class="secondary icon-button" type="button" title="设置" aria-label="设置">⚙</button></div></header><section id="gateway" class="gateway" hidden><div class="gateway-grid"><div class="section-title">唤醒词设置</div><label>启用的离线唤醒词<select id="wakeWordMode"><option value="both">你好小智 + Hi ESP</option><option value="chinese">仅“你好小智”</option><option value="english">仅“Hi ESP”</option></select></label><div class="gateway-actions"><button id="wakeWordSave" type="button">保存唤醒词</button></div><div id="wakeWordResult" class="gateway-result">正在读取唤醒词设置…</div><div class="hint">修改后立即生效，断电重启后仍会保留。</div><div class="section-divider"></div><div class="section-title">Zigbee 网关设置</div><label>网关地址<input id="gatewayUrl" maxlength="96" value="http://192.168.1.195"></label><label>局域网 API 密钥<input id="gatewayToken" type="password" maxlength="64" autocomplete="new-password" placeholder="已配置时留空表示保留原密钥"></label><label>配置验证码（长按小智 BOOT 键，在屏幕上查看，60 秒内有效）<input id="gatewayCode" type="password" maxlength="8" autocomplete="off"></label><label class="check"><input id="gatewayClear" type="checkbox">清除已保存的密钥</label><div class="gateway-actions"><button id="gatewaySave" type="button">保存网关</button><button id="gatewayTest" class="secondary" type="button">测试/读取状态</button></div><div id="gatewayResult" class="gateway-result">正在读取配置…</div></div></section><section id="messages"><div class="msg system">此页面直接使用机器人当前绑定的小智智能体。</div></section><form id="form"><textarea id="input" maxlength="1024" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea><button id="send" disabled>发送</button></form></main>
 <script>
-const box=document.querySelector('#messages'),input=document.querySelector('#input'),button=document.querySelector('#send'),state=document.querySelector('#state'),gateway=document.querySelector('#gateway'),gatewayResult=document.querySelector('#gatewayResult'),muteButton=document.querySelector('#muteToggle');let ws,assistantReply=null,audioMuted=false,last={role:'',text:'',at:0};
+const box=document.querySelector('#messages'),input=document.querySelector('#input'),button=document.querySelector('#send'),state=document.querySelector('#state'),gateway=document.querySelector('#gateway'),gatewayResult=document.querySelector('#gatewayResult'),muteButton=document.querySelector('#muteToggle'),wakeWordSelect=document.querySelector('#wakeWordMode'),wakeWordResult=document.querySelector('#wakeWordResult');let ws,assistantReply=null,audioMuted=false,last={role:'',text:'',at:0};
 function appendBubble(role,text){
     const el=document.createElement('div');
     el.className='msg '+role;
@@ -63,6 +65,14 @@ function appendAssistantText(text){
     box.scrollTop=box.scrollHeight;
 }
 function receiveMessage(message){
+    if(message.type==='wake_word_state'){
+        document.querySelector('#wakeWordSave').disabled=false;
+        if(message.error){wakeWordResult.textContent='唤醒词设置失败：'+message.error;return;}
+        if(['both','chinese','english'].includes(message.mode))wakeWordSelect.value=message.mode;
+        const labels={both:'“你好小智”和“Hi ESP”均可唤醒',chinese:'仅“你好小智”可以唤醒',english:'仅“Hi ESP”可以唤醒'};
+        wakeWordResult.textContent=labels[message.mode]||'唤醒词状态未知';
+        return;
+    }
     if(message.type==='audio_state'){
         muteButton.disabled=false;
         if(message.error){add('system','音频设置失败：'+message.error);return;}
@@ -87,7 +97,7 @@ function receiveMessage(message){
 }
 function connect(){
     ws=new WebSocket(`ws://${location.host}/ws`);
-    ws.onopen=()=>{state.textContent='已连接';state.classList.add('online');button.disabled=false;ws.send(JSON.stringify({type:'audio_state'}))};
+    ws.onopen=()=>{state.textContent='已连接';state.classList.add('online');button.disabled=false;ws.send(JSON.stringify({type:'audio_state'}));ws.send(JSON.stringify({type:'wake_word_state'}))};
     ws.onclose=()=>{assistantReply=null;state.textContent='连接断开，正在重试…';state.classList.remove('online');button.disabled=true;muteButton.disabled=true;setTimeout(connect,1500)};
     ws.onerror=()=>ws.close();
     ws.onmessage=e=>{try{receiveMessage(JSON.parse(e.data))}catch{}};
@@ -95,6 +105,7 @@ function connect(){
 async function gatewayApi(path,options){const r=await fetch(path,options),text=await r.text();let data;try{data=JSON.parse(text)}catch{data={error:text||`HTTP ${r.status}`}}if(!r.ok||data.ok===false)throw new Error(data.error||data.message||`HTTP ${r.status}`);return data}
 async function loadGateway(){try{const x=await gatewayApi('/api/gateway/config');document.querySelector('#gatewayUrl').value=x.base_url;gatewayResult.textContent=x.token_configured?'API 密钥已配置（不会回显）':'尚未配置 API 密钥'}catch(e){gatewayResult.textContent='读取失败：'+e.message}}
 document.querySelector('#gatewayToggle').onclick=()=>{gateway.hidden=!gateway.hidden;if(!gateway.hidden)loadGateway()};
+document.querySelector('#wakeWordSave').onclick=()=>{if(!ws||ws.readyState!==1)return;document.querySelector('#wakeWordSave').disabled=true;wakeWordResult.textContent='正在保存…';ws.send(JSON.stringify({type:'set_wake_word_mode',mode:wakeWordSelect.value}))};
 document.querySelector('#gatewaySave').onclick=async()=>{gatewayResult.textContent='正在保存…';try{const body={base_url:document.querySelector('#gatewayUrl').value.trim(),token:document.querySelector('#gatewayToken').value.trim(),authorization:document.querySelector('#gatewayCode').value.trim(),clear_token:document.querySelector('#gatewayClear').checked};await gatewayApi('/api/gateway/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});document.querySelector('#gatewayToken').value='';document.querySelector('#gatewayClear').checked=false;gatewayResult.textContent='保存成功';await loadGateway()}catch(e){gatewayResult.textContent='保存失败：'+e.message}finally{document.querySelector('#gatewayCode').value=''}};
 document.querySelector('#gatewayTest').onclick=async()=>{gatewayResult.textContent='正在连接网关…';try{const x=await gatewayApi('/api/gateway/status');gatewayResult.textContent=JSON.stringify(x,null,2)}catch(e){gatewayResult.textContent='连接失败：'+e.message}};
 muteButton.onclick=()=>{if(!ws||ws.readyState!==1)return;muteButton.disabled=true;ws.send(JSON.stringify({type:'set_muted',muted:!audioMuted}));setTimeout(()=>{if(muteButton.disabled&&ws.readyState===1)ws.send(JSON.stringify({type:'audio_state'}))},1000)};
@@ -176,6 +187,28 @@ esp_err_t TextChatServer::WebSocketHandler(httpd_req_t* req) {
         cJSON_Delete(root);
         Application::GetInstance().Schedule(
             []() { TextChatServer::GetInstance().PublishAudioState(); });
+        return ESP_OK;
+    }
+
+    if (strcmp(type->valuestring, "wake_word_state") == 0) {
+        cJSON_Delete(root);
+        GetInstance().PublishWakeWordState();
+        return ESP_OK;
+    }
+
+    if (strcmp(type->valuestring, "set_wake_word_mode") == 0) {
+        const cJSON* mode = cJSON_GetObjectItem(root, "mode");
+        if (!cJSON_IsString(mode)) {
+            cJSON_Delete(root);
+            return ESP_ERR_INVALID_ARG;
+        }
+        const std::string mode_name = mode->valuestring;
+        cJSON_Delete(root);
+        if (!WakeWordSettings::GetInstance().SetModeName(mode_name)) {
+            GetInstance().PublishWakeWordState("无效的唤醒词模式");
+            return ESP_OK;
+        }
+        GetInstance().PublishWakeWordState();
         return ESP_OK;
     }
 
@@ -454,6 +487,40 @@ void TextChatServer::PublishAudioState(const char* error) {
     cJSON_AddStringToObject(root, "type", "audio_state");
     cJSON_AddBoolToObject(root, "muted", codec != nullptr && volume == 0);
     cJSON_AddNumberToObject(root, "volume", volume);
+    if (error != nullptr) {
+        cJSON_AddStringToObject(root, "error", error);
+    }
+    char* json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (json == nullptr) {
+        return;
+    }
+
+    BroadcastPayload* payload = static_cast<BroadcastPayload*>(malloc(sizeof(BroadcastPayload)));
+    if (payload == nullptr) {
+        cJSON_free(json);
+        return;
+    }
+    payload->server = server_handle_;
+    payload->json = json;
+    payload->length = strlen(json);
+    if (httpd_queue_work(server_handle_, BroadcastJob, payload) != ESP_OK) {
+        cJSON_free(json);
+        free(payload);
+    }
+}
+
+void TextChatServer::PublishWakeWordState(const char* error) {
+    if (server_handle_ == nullptr) {
+        return;
+    }
+
+    cJSON* root = cJSON_CreateObject();
+    if (root == nullptr) {
+        return;
+    }
+    cJSON_AddStringToObject(root, "type", "wake_word_state");
+    cJSON_AddStringToObject(root, "mode", WakeWordSettings::GetInstance().GetModeName());
     if (error != nullptr) {
         cJSON_AddStringToObject(root, "error", error);
     }
