@@ -26,7 +26,11 @@ private:
     static esp_err_t GatewayStatusHandler(httpd_req_t* req);
     static void BroadcastJob(void* arg);
 
+    void SetMuted(bool muted);
+    void PublishAudioState(const char* error = nullptr);
+
     httpd_handle_t server_handle_ = nullptr;
+    int unmuted_volume_ = 70;
 };
 
 #endif  // TEXT_CHAT_SERVER_H
