@@ -711,6 +711,9 @@ void Application::InitializeProtocol() {
         } else if (strcmp(type->valuestring, "stt") == 0) {
             auto text = cJSON_GetObjectItem(root, "text");
             if (cJSON_IsString(text)) {
+#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+                TextChatServer::GetInstance().PublishMessage("user", text->valuestring);
+#endif
                 std::vector<TextGlyph> glyphs;
                 uint8_t bpp = 0;
                 if (!TextGlyphPayload::Parse(root, glyphs, bpp)) {
@@ -831,6 +834,23 @@ void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVEN
 void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_START_LISTENING); }
 
 void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
+
+void Application::SetMicrophoneStandby(bool standby) {
+    microphone_standby_.store(standby);
+    if (standby) {
+        audio_service_.EnableVoiceProcessing(false);
+        audio_service_.EnableWakeWordDetection(false);
+        if (GetDeviceState() == kDeviceStateListening && !text_input_active_) {
+            if (protocol_) {
+                protocol_->SendStopListening();
+            }
+            SetDeviceState(kDeviceStateIdle);
+        }
+    } else if (GetDeviceState() == kDeviceStateIdle) {
+        audio_service_.EnableWakeWordDetection(true);
+    }
+    ESP_LOGI(TAG, "Microphone standby: %s", standby ? "on" : "off");
+}
 
 void Application::SendTextInput(std::string text) {
     Schedule([this, text = std::move(text)]() mutable { BeginTextInput(std::move(text)); });
@@ -1021,6 +1041,12 @@ void Application::HandleWakeWordDetectedEvent() {
         return;
     }
 
+    if (IsCriticalActionActive() || IsMicrophoneStandby()) {
+        ESP_LOGW(TAG, "Ignoring wake word while microphone is blocked");
+        audio_service_.EnableWakeWordDetection(!IsMicrophoneStandby());
+        return;
+    }
+
     auto state = GetDeviceState();
     auto wake_word = audio_service_.GetLastWakeWord();
     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
@@ -1041,7 +1067,7 @@ void Application::HandleWakeWordDetectedEvent() {
             audio_service_.ResetDecoder();
             audio_service_.PlaySound(Lang::Sounds::OGG_POPUP);
             // Re-enable wake word detection as it was stopped by the detection itself
-            audio_service_.EnableWakeWordDetection(true);
+            audio_service_.EnableWakeWordDetection(!IsMicrophoneStandby());
         } else {
             // Play popup sound and start listening again
             play_popup_on_listening_ = true;
@@ -1063,7 +1089,7 @@ void Application::BeginWakeWordInvoke(const std::string& wake_word) {
     if (!SetDeviceState(kDeviceStateConnecting)) {
         // Wake word detection was stopped by the detection itself; restore it
         // so the device does not become unresponsive to wake words.
-        audio_service_.EnableWakeWordDetection(true);
+        audio_service_.EnableWakeWordDetection(!IsMicrophoneStandby());
         return;
     }
 
@@ -1140,7 +1166,7 @@ void Application::HandleStateChangedEvent() {
                     "neutral");  // Then set emotion (wechat mode checks child count)
             }
             audio_service_.EnableVoiceProcessing(false);
-            audio_service_.EnableWakeWordDetection(true);
+            audio_service_.EnableWakeWordDetection(!IsMicrophoneStandby());
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
@@ -1151,9 +1177,15 @@ void Application::HandleStateChangedEvent() {
             display->SetStatus(Lang::Strings::LISTENING);
             display->SetEmotion("neutral");
 
-            if (text_input_active_) {
+            if (text_input_active_ || IsMicrophoneStandby()) {
                 audio_service_.EnableVoiceProcessing(false);
                 audio_service_.EnableWakeWordDetection(false);
+                if (IsMicrophoneStandby() && !text_input_active_) {
+                    if (protocol_) {
+                        protocol_->SendStopListening();
+                    }
+                    SetDeviceState(kDeviceStateIdle);
+                }
                 break;
             }
 
@@ -1178,14 +1210,16 @@ void Application::HandleStateChangedEvent() {
             if (listening_mode_ != kListeningModeRealtime) {
                 audio_service_.EnableVoiceProcessing(false);
                 // Only AFE wake word can be detected in speaking mode
-                audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+                audio_service_.EnableWakeWordDetection(!IsMicrophoneStandby() &&
+                                                       audio_service_.IsAfeWakeWord());
             }
             audio_service_.ResetDecoder();
             break;
         case kDeviceStateNotifying:
             display->SetStatus(Lang::Strings::SPEAKING);
             audio_service_.EnableVoiceProcessing(false);
-            audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+            audio_service_.EnableWakeWordDetection(!IsMicrophoneStandby() &&
+                                                   audio_service_.IsAfeWakeWord());
             break;
         case kDeviceStateWifiConfiguring:
             audio_service_.EnableVoiceProcessing(false);
@@ -1288,7 +1322,7 @@ void Application::StartListeningAudio() {
 void Application::ConfigureWakeWordForListening() {
 #ifdef CONFIG_WAKE_WORD_DETECTION_IN_LISTENING
     // Enable wake word detection in listening mode (configured via Kconfig)
-    audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+    audio_service_.EnableWakeWordDetection(!IsMicrophoneStandby() && audio_service_.IsAfeWakeWord());
 #else
     // Disable wake word detection in listening mode
     audio_service_.EnableWakeWordDetection(false);
@@ -1304,7 +1338,7 @@ void Application::StartNotification(std::string audio_url, std::vector<NotifySub
     auto& board = Board::GetInstance();
     board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
     audio_service_.EnableVoiceProcessing(false);
-    audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+    audio_service_.EnableWakeWordDetection(!IsMicrophoneStandby() && audio_service_.IsAfeWakeWord());
     audio_service_.ReleaseWakeWordResources();
     while (audio_service_.PopPacketFromSendQueue()) {
         // Discard microphone audio left over from a previous conversation.

@@ -1,5 +1,6 @@
 #include "light_gateway_controller.h"
 
+#include "application.h"
 #include "board.h"
 #include "mcp_server.h"
 #include "settings.h"
@@ -32,6 +33,15 @@ constexpr int64_t kResultWindowUs = 8'000'000;
 constexpr int kResultPollIntervalMs = 400;
 constexpr int kResultRequestTimeoutMs = 1200;
 const char* TAG = "LightGateway";
+
+class CriticalActionGuard {
+public:
+    CriticalActionGuard() { Application::GetInstance().BeginCriticalAction(); }
+    ~CriticalActionGuard() { Application::GetInstance().EndCriticalAction(); }
+
+    CriticalActionGuard(const CriticalActionGuard&) = delete;
+    CriticalActionGuard& operator=(const CriticalActionGuard&) = delete;
+};
 
 std::string JsonString(cJSON* root) {
     char* text = cJSON_PrintUnformatted(root);
@@ -260,6 +270,7 @@ std::expected<std::string, std::string> LightGatewayController::Request(
 
 std::expected<std::string, std::string> LightGatewayController::Control(
     const std::string& target, const std::string& action) {
+    CriticalActionGuard critical_action;
     const bool light_target = target == "exit" || target == "planning" || target == "meeting" ||
                               target == "all_lights";
     const bool aircon_target = target == "ac1" || target == "ac2" || target == "ac_group";

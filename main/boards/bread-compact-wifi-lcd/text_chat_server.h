@@ -28,7 +28,9 @@ private:
 
     void SetMuted(bool muted);
     void SetVolume(int volume);
+    void SetMicrophoneStandby(bool standby);
     void PublishAudioState(const char* error = nullptr);
+    void PublishMicrophoneState(const char* error = nullptr);
     void PublishWakeWordState(const char* error = nullptr);
 
     httpd_handle_t server_handle_ = nullptr;

@@ -7,6 +7,7 @@
 #include <esp_timer.h>
 
 #include <string>
+#include <atomic>
 #include <mutex>
 #include <deque>
 #include <memory>
@@ -110,6 +111,11 @@ public:
      */
     void StopListening();
     void SendTextInput(std::string text);
+    void SetMicrophoneStandby(bool standby);
+    bool IsMicrophoneStandby() const { return microphone_standby_.load(); }
+    void BeginCriticalAction() { critical_action_count_.fetch_add(1); }
+    void EndCriticalAction() { critical_action_count_.fetch_sub(1); }
+    bool IsCriticalActionActive() const { return critical_action_count_.load() > 0; }
 
     void Reboot();
     void WakeWordInvoke(const std::string& wake_word);
@@ -159,6 +165,8 @@ private:
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
     bool text_input_active_ = false;  // Text request is waiting for a reply; keep microphone disabled
+    std::atomic<bool> microphone_standby_{false};
+    std::atomic<unsigned> critical_action_count_{0};
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
 
