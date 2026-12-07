@@ -3,6 +3,7 @@
 
 #include <esp_http_server.h>
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -29,12 +30,16 @@ private:
     void SetMuted(bool muted);
     void SetVolume(int volume);
     void SetMicrophoneStandby(bool standby);
+    void StopCurrentAndReturnToIdle();
+    void FinishStopCurrent();
     void PublishAudioState(const char* error = nullptr);
     void PublishMicrophoneState(const char* error = nullptr);
     void PublishWakeWordState(const char* error = nullptr);
+    void PublishStopState(const char* message = nullptr);
 
     httpd_handle_t server_handle_ = nullptr;
     int unmuted_volume_ = 70;
+    std::atomic<bool> stop_in_progress_{false};
 };
 
 #endif  // TEXT_CHAT_SERVER_H
