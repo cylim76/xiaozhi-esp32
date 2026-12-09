@@ -1106,6 +1106,7 @@ menu "WiFi Configuration Method"
     config USE_HOTSPOT_WIFI_PROVISIONING
         bool "Hotspot"
         default y
+        select LV_USE_QRCODE if !USE_EMOTE_MESSAGE_STYLE
         help
             Use WiFi Hotspot to transmit WiFi configuration data
     config USE_ESP_BLUFI_WIFI_PROVISIONING
