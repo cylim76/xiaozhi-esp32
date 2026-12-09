@@ -1,5 +1,8 @@
 #include "afe_audio_engine.h"
 
+#include <nvs.h>
+#include <algorithm>
+
 #include <cassert>
 #include <cstring>
 #include <string_view>
@@ -11,6 +14,7 @@
 #include <esp_vadn_models.h>
 
 #include "audio_service.h"
+#include "settings.h"
 #include "wake_words/custom_wake_word.h"
 
 #define TAG "AfeAudioEngine"
@@ -80,7 +84,11 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         }
     }
 
-    if (multinet_model_name != nullptr) {
+#if CONFIG_WEB_RUNTIME_WAKE_WORD
+    web_custom_available_ = wakenet_model_name != nullptr &&
+                            esp_srmodel_filter(models_, ESP_MN_PREFIX, "cn") != nullptr;
+#endif
+    if (multinet_model_name != nullptr && !web_custom_available_) {
         wake_detector_ = WakeDetector::kMultiNet;
         custom_wake_word_ = std::make_unique<CustomWakeWord>();
         custom_wake_word_->OnWakeWordDetected([this](const std::string& wake_word) {
@@ -104,6 +112,19 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
             ESP_LOGW(TAG, "Wake-word audio upload disabled: PSRAM cache allocation failed");
         }
 #endif
+    }
+
+    if (web_custom_available_) {
+        Settings settings("wake_word");
+        const std::string saved = settings.GetString("custom");
+        const auto separator = saved.find('\n', 2);
+        if (saved.size() > 2 && saved[1] == '\n' && separator != std::string::npos) {
+            saved_word_ = saved.substr(2, separator - 2);
+            saved_pinyin_ = saved.substr(separator + 1);
+            if (saved[0] == '1') {
+                custom_enabled_ = SetWebWakeCommand(saved_word_, saved_pinyin_);
+            }
+        }
     }
 
     const bool needs_afe = kUseAfeForVoiceProcessing || wake_detector_ != WakeDetector::kNone;
@@ -318,6 +339,10 @@ void AfeAudioEngine::EnableDeviceAec(bool enable) {
 bool AfeAudioEngine::HasWakeWord() const { return wake_detector_ != WakeDetector::kNone; }
 
 std::vector<std::string> AfeAudioEngine::GetWakeWords() const {
+    if (web_custom_available_) {
+        std::lock_guard<std::mutex> lock(wake_setup_mutex_);
+        return custom_enabled_ ? std::vector<std::string>{saved_word_} : wake_words_;
+    }
     return custom_wake_word_ ? custom_wake_word_->GetWakeWords() : wake_words_;
 }
 
@@ -385,7 +410,8 @@ void AfeAudioEngine::UpdateAecState() {
 void AfeAudioEngine::ApplyAfeControls() {
     EventBits_t bits = xEventGroupGetBits(event_group_);
     if (wake_detector_ == WakeDetector::kWakeNet) {
-        if (bits & kWakeWordEnabled) {
+        std::lock_guard<std::mutex> lock(wake_setup_mutex_);
+        if ((bits & kWakeWordEnabled) && !custom_enabled_ && wake_setup_.trial == 0) {
             afe_iface_->enable_wakenet(afe_data_);
         } else {
             afe_iface_->disable_wakenet(afe_data_);
@@ -443,7 +469,7 @@ void AfeAudioEngine::ProcessingTask() {
 
         EventBits_t bits = xEventGroupGetBits(event_group_);
         if (bits & kWakeWordEnabled) {
-            HandleWakeWordResult(result);
+            HandleWakeWordResult(result, generation);
         }
         if (kUseAfeForVoiceProcessing && (bits & kVoiceProcessingEnabled)) {
             HandleVoiceResult(result);
@@ -451,12 +477,31 @@ void AfeAudioEngine::ProcessingTask() {
     }
 }
 
-void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
+void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result, uint32_t generation) {
     if (wake_detector_ == WakeDetector::kMultiNet) {
         custom_wake_word_->FeedMono(result->data, result->data_size / sizeof(int16_t));
         return;
     }
 
+    if (web_custom_available_) {
+        std::lock_guard<std::mutex> lock(wake_setup_mutex_);
+        if (generation != control_generation_.load()) {
+            return;
+        }
+        UpdateWakeTrial(esp_timer_get_time());
+        if (wake_setup_.trial != 0 || custom_enabled_) {
+#if CONFIG_SEND_WAKE_WORD_DATA
+            if (wake_setup_.trial == 0) {
+                wake_word_audio_cache_.Store(result->data, result->data_size / sizeof(int16_t));
+            }
+#endif
+            if (wake_setup_.trial == 0 || wake_setup_.listening) {
+                custom_wake_word_->Start();
+                custom_wake_word_->FeedMono(result->data, result->data_size / sizeof(int16_t));
+            }
+            return;
+        }
+    }
 #if CONFIG_SEND_WAKE_WORD_DATA
     wake_word_audio_cache_.Store(result->data, result->data_size / sizeof(int16_t));
 #endif
@@ -478,6 +523,195 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
     if (wake_word_detected_callback_) {
         wake_word_detected_callback_(last_detected_wake_word_);
     }
+}
+
+namespace {
+bool ValidChineseWakeWord(const std::string& word, const std::string& pinyin) {
+    if (word.size() < 6 || word.size() > 24 || word.size() % 3 != 0 || pinyin.empty() ||
+        pinyin.size() > 63) {
+        return false;
+    }
+    for (size_t i = 0; i < word.size(); i += 3) {
+        const auto a = static_cast<unsigned char>(word[i]);
+        const auto b = static_cast<unsigned char>(word[i + 1]);
+        const auto c = static_cast<unsigned char>(word[i + 2]);
+        const auto codepoint = ((a & 15) << 12) | ((b & 63) << 6) | (c & 63);
+        if ((a & 0xf0) != 0xe0 || (b & 0xc0) != 0x80 || (c & 0xc0) != 0x80 || codepoint < 0x4e00 ||
+            codepoint > 0x9fff) {
+            return false;
+        }
+    }
+    size_t syllables = 1;
+    bool has_letter = false;
+    for (char ch : pinyin) {
+        if (ch >= 'a' && ch <= 'z') {
+            has_letter = true;
+        } else if (ch == ' ' && has_letter) {
+            ++syllables;
+            has_letter = false;
+        } else {
+            return false;
+        }
+    }
+    return has_letter && syllables == word.size() / 3;
+}
+
+bool PersistWakeWord(const std::string& value) {
+    nvs_handle_t handle;
+    if (nvs_open("wake_word", NVS_READWRITE, &handle) != ESP_OK) {
+        return false;
+    }
+    auto ret = nvs_set_str(handle, "custom", value.c_str());
+    if (ret == ESP_OK) {
+        ret = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return ret == ESP_OK;
+}
+}  // namespace
+
+bool AfeAudioEngine::SetWebWakeCommand(const std::string& word, const std::string& pinyin) {
+    if (!ValidChineseWakeWord(word, pinyin)) {
+        return false;
+    }
+    if (custom_wake_word_) {
+        return custom_wake_word_->SetCommand(pinyin, word);
+    }
+    auto detector = std::make_unique<CustomWakeWord>();
+    if (!detector->Initialize(codec_, models_, pinyin, word)) {
+        return false;
+    }
+    detector->OnWakeWordDetected([this](const std::string& detected) {
+        if (wake_setup_.trial != 0) {
+            if (wake_setup_.listening) {
+                wake_setup_.results[trial_attempt_++] = 1;
+                wake_setup_.listening = false;
+            }
+            return;
+        }
+        last_detected_wake_word_ = detected;
+        xEventGroupClearBits(event_group_, kWakeWordEnabled);
+        UpdateActiveState();
+        if (wake_word_detected_callback_) {
+            wake_word_detected_callback_(last_detected_wake_word_);
+        }
+    });
+    custom_wake_word_ = std::move(detector);
+    return true;
+}
+
+void AfeAudioEngine::InvalidateWakeAudio() {
+    wake_word_audio_cache_.Clear();
+    ++control_generation_;
+    afe_control_dirty_ = true;
+    reset_pending_ = true;
+}
+
+void AfeAudioEngine::CancelWakeTrial() {
+    wake_setup_ = {};
+    draft_word_.clear();
+    draft_pinyin_.clear();
+    if (custom_enabled_ && !SetWebWakeCommand(saved_word_, saved_pinyin_)) {
+        ESP_LOGE(TAG, "Could not restore saved MultiNet phrase; using WakeNet");
+        custom_enabled_ = false;
+    }
+    InvalidateWakeAudio();
+}
+
+void AfeAudioEngine::UpdateWakeTrial(int64_t now) {
+    if (wake_setup_.trial == 0) {
+        return;
+    }
+    if (now >= trial_deadline_) {
+        CancelWakeTrial();
+    } else if (wake_setup_.listening && now >= attempt_deadline_) {
+        wake_setup_.results[trial_attempt_++] = -1;
+        wake_setup_.listening = false;
+        custom_wake_word_->Stop();
+    }
+}
+
+WakeSetupStatus AfeAudioEngine::ConfigureWakeWord(WakeSetupAction action, uint32_t trial,
+                                                  const std::string& word,
+                                                  const std::string& pinyin) {
+    if (!web_custom_available_) {
+        return {};
+    }
+    std::lock_guard<std::mutex> lock(wake_setup_mutex_);
+    const int64_t now = esp_timer_get_time();
+    UpdateWakeTrial(now);
+    const char* error = nullptr;
+    if (action == WakeSetupAction::Start) {
+        if (!SetWebWakeCommand(word, pinyin)) {
+            error = "请输入 2–8 个汉字和对应拼音，或检查语音模型。";
+        } else {
+            wake_setup_ = {};
+            if (++next_trial_ == 0) {
+                ++next_trial_;
+            }
+            wake_setup_.trial = next_trial_;
+            draft_word_ = word;
+            draft_pinyin_ = pinyin;
+            trial_attempt_ = 0;
+            trial_deadline_ = now + 120'000'000;
+            InvalidateWakeAudio();
+        }
+    } else if (action == WakeSetupAction::Default) {
+        if (!PersistWakeWord("0\n" + saved_word_ + "\n" + saved_pinyin_)) {
+            error = "无法保存唤醒配置。";
+        } else {
+            custom_enabled_ = false;
+            CancelWakeTrial();
+        }
+    } else if (action == WakeSetupAction::Custom) {
+        if (wake_setup_.trial != 0 || saved_word_.empty() ||
+            !SetWebWakeCommand(saved_word_, saved_pinyin_)) {
+            error = "无法启用已保存的词，请重新试说。";
+        } else if (!PersistWakeWord("1\n" + saved_word_ + "\n" + saved_pinyin_)) {
+            error = "无法保存唤醒配置。";
+        } else {
+            custom_enabled_ = true;
+            InvalidateWakeAudio();
+        }
+    } else if (action != WakeSetupAction::Status) {
+        if (trial == 0 || trial != wake_setup_.trial) {
+            error = "试说已过期，请重新开始。";
+        } else if (action == WakeSetupAction::Cancel) {
+            CancelWakeTrial();
+        } else if (action == WakeSetupAction::Listen) {
+            if (wake_setup_.listening || trial_attempt_ == wake_setup_.results.size()) {
+                error = "当前无法开始下一次试说。";
+            } else if (!custom_wake_word_->SetCommand(draft_pinyin_, draft_word_)) {
+                error = "无法启用试说。";
+            } else {
+                wake_setup_.listening = true;
+                attempt_deadline_ = now + 5'000'000;
+                InvalidateWakeAudio();
+            }
+        } else if (action == WakeSetupAction::Save) {
+            if (trial_attempt_ != wake_setup_.results.size() ||
+                std::find(wake_setup_.results.begin(), wake_setup_.results.end(), 1) ==
+                    wake_setup_.results.end()) {
+                error = "请完成三次试说，且至少识别成功一次。";
+            } else if (!PersistWakeWord("1\n" + draft_word_ + "\n" + draft_pinyin_)) {
+                error = "无法保存唤醒配置。";
+            } else {
+                custom_enabled_ = true;
+                saved_word_ = draft_word_;
+                saved_pinyin_ = std::move(draft_pinyin_);
+                draft_word_.clear();
+                wake_setup_ = {};
+                InvalidateWakeAudio();
+            }
+        }
+    }
+    auto status = wake_setup_;
+    status.available = true;
+    status.custom_enabled = custom_enabled_;
+    status.saved_word = saved_word_;
+    status.saved_pinyin = saved_pinyin_;
+    status.error = error;
+    return status;
 }
 
 void AfeAudioEngine::HandleVoiceResult(const afe_fetch_result_t* result) {

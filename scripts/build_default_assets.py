@@ -13,6 +13,7 @@ Usage:
 import argparse
 import io
 import os
+import pathlib
 import re
 import shutil
 import sys
@@ -1028,8 +1029,10 @@ def main():
         print("Please select appropriate CONFIG_SR_MN_* options in menuconfig, or disable USE_CUSTOM_WAKE_WORD")
         sys.exit(1)
     
-    # 3. Only package multinet models if USE_CUSTOM_WAKE_WORD=y
-    if wake_word_config['use_custom_wake_word']:
+    # The LCD chat page can switch between the offline WakeNet and MultiNet models.
+    sdkconfig_text = pathlib.Path(args.sdkconfig).read_text(encoding="utf-8")
+    web_custom_wake = "CONFIG_WEB_RUNTIME_WAKE_WORD=y" in sdkconfig_text.splitlines()
+    if wake_word_config['use_custom_wake_word'] or web_custom_wake:
         multinet_model_paths = get_multinet_model_paths(multinet_model_names, args.esp_sr_model_path)
     elif multinet_model_names:
         print(f"  Note: Found multinet models {multinet_model_names} but USE_CUSTOM_WAKE_WORD is disabled, skipping")

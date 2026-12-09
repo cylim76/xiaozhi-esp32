@@ -23,6 +23,7 @@ private:
     TextChatServer& operator=(const TextChatServer&) = delete;
 
     static esp_err_t IndexHandler(httpd_req_t* req);
+    static esp_err_t WakePinyinHandler(httpd_req_t* req);
     static esp_err_t WebSocketHandler(httpd_req_t* req);
     static esp_err_t GatewayConfigGetHandler(httpd_req_t* req);
     static esp_err_t GatewayConfigPostHandler(httpd_req_t* req);

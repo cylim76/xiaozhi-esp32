@@ -46,12 +46,37 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
   </div>
   <div id="volumePanel" class="gateway-grid" role="tabpanel" aria-labelledby="volumeTab"><div class="volume-row"><input id="volumeSlider" type="range" min="0" max="100" step="1" value="70" aria-label="扬声器音量" disabled><span id="volumeValue" class="volume-value">70%</span></div><div class="hint">0% 等同静音；调到大于 0% 会自动解除静音。</div>
   </div>
-  <div id="wakePanel" class="gateway-grid" role="tabpanel" aria-labelledby="wakeTab" hidden><label>启用的离线唤醒词<select id="wakeWordMode"><option value="both">你好小智 + Hi ESP</option><option value="chinese">仅“你好小智”</option><option value="english">仅“Hi ESP”</option></select></label><div class="gateway-actions"><button id="wakeWordSave" type="button">保存唤醒词</button></div><div id="wakeWordResult" class="gateway-result">正在读取唤醒词设置…</div><div class="hint">修改后立即生效，断电重启后仍会保留。</div>
+  <div id="wakePanel" class="gateway-grid" role="tabpanel" aria-labelledby="wakeTab" hidden>
+    <div id="legacyWakeSettings" hidden>
+      <label>启用的离线唤醒词<select id="wakeWordMode"><option value="both">你好小智 / Hi ESP</option><option value="chinese">仅你好小智</option><option value="english">仅 Hi ESP</option></select></label>
+      <button id="wakeWordSave" type="button">保存唤醒词</button>
+    </div>
+    <div id="customWakeSettings" hidden>
+      <label>离线唤醒词<select id="wakeSetupMode"><option value="default">默认 · 你好小智 / Hi ESP</option><option value="custom">自定义中文</option></select></label>
+      <button id="useDefaultWake" type="button">使用默认唤醒词</button>
+      <div id="customWakeForm" hidden>
+        <button id="useSavedWake" type="button" hidden>使用已保存的自定义词</button>
+        <label>自定义短语<input id="customWakeWord" maxlength="8" placeholder="例如 小智管家"></label>
+        <label>拼音（多音字可修正）<input id="customWakePinyin" maxlength="63" autocomplete="off"></label>
+        <button id="startWakeTrial" type="button">开始试说</button>
+        <div id="wakeTrial" hidden>
+          <p class="hint">每次点「试说」后，在 5 秒内对机器人说一次。三次完成后确认保存。</p>
+          <ol id="wakeAttempts" aria-live="polite"><li>待测试</li><li>待测试</li><li>待测试</li></ol>
+          <div class="gateway-actions">
+            <button id="listenWakeTrial" type="button">试说</button>
+            <button id="saveWakeTrial" type="button" disabled>保存自定义词</button>
+            <button id="cancelWakeTrial" class="secondary" type="button">取消</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="wakeWordResult" class="gateway-result" role="status">正在读取唤醒词设置…</div>
   </div>
   <div id="zigbeePanel" class="gateway-grid" role="tabpanel" aria-labelledby="zigbeeTab" hidden><label>网关地址<input id="gatewayUrl" maxlength="96" value="http://192.168.1.195"></label><label>局域网 API 密钥<input id="gatewayToken" type="password" maxlength="64" autocomplete="new-password" placeholder="已配置时留空表示保留原密钥"></label><label>配置验证码（长按小智 BOOT 键，在屏幕上查看，60 秒内有效）<input id="gatewayCode" type="password" maxlength="8" autocomplete="off"></label><label class="check"><input id="gatewayClear" type="checkbox">清除已保存的密钥</label><div class="gateway-actions"><button id="gatewaySave" type="button">保存网关</button><button id="gatewayTest" class="secondary" type="button">测试/读取状态</button></div><div id="gatewayResult" class="gateway-result">正在读取配置…</div>
   </div>
 </section>
 <section id="messages"><div class="msg system">此页面直接使用机器人当前绑定的小智智能体。</div></section><form id="form"><textarea id="input" maxlength="1024" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea><button id="send" disabled>发送</button></form></main>
+<script src="/wake-pinyin.js"></script>
 <script>
 const box=document.querySelector('#messages'),input=document.querySelector('#input'),button=document.querySelector('#send'),state=document.querySelector('#state'),gateway=document.querySelector('#gateway'),gatewayResult=document.querySelector('#gatewayResult'),stopButton=document.querySelector('#stopAll'),standbyButton=document.querySelector('#standbyToggle'),muteButton=document.querySelector('#muteToggle'),volumeSlider=document.querySelector('#volumeSlider'),volumeValue=document.querySelector('#volumeValue'),wakeWordSelect=document.querySelector('#wakeWordMode'),wakeWordResult=document.querySelector('#wakeWordResult');let ws,assistantReply=null,audioMuted=false,microphoneStandby=false,last={role:'',text:'',at:0};
 function appendBubble(role,text){
@@ -106,7 +131,12 @@ function receiveMessage(message){
         standbyButton.setAttribute('aria-pressed',String(microphoneStandby));
         return;
     }
+    if(message.type==='wake_setup'){
+        showWakeSetup(message);
+        return;
+    }
     if(message.type==='wake_word_state'){
+        if(!document.querySelector('#customWakeSettings').hidden)return;
         document.querySelector('#wakeWordSave').disabled=false;
         if(message.error){wakeWordResult.textContent='唤醒词设置失败：'+message.error;return;}
         if(['both','chinese','english'].includes(message.mode))wakeWordSelect.value=message.mode;
@@ -144,8 +174,8 @@ function receiveMessage(message){
 }
 function connect(){
     ws=new WebSocket(`ws://${location.host}/ws`);
-    ws.onopen=()=>{state.textContent='已连接';state.classList.add('online');state.classList.remove('offline');button.disabled=false;ws.send(JSON.stringify({type:'audio_state'}));ws.send(JSON.stringify({type:'microphone_state'}));ws.send(JSON.stringify({type:'wake_word_state'}));ws.send(JSON.stringify({type:'stop_state'}))};
-    ws.onclose=()=>{assistantReply=null;state.textContent='已断网';state.classList.remove('online');state.classList.add('offline');button.disabled=true;stopButton.disabled=true;standbyButton.disabled=true;muteButton.disabled=true;volumeSlider.disabled=true;setTimeout(connect,1500)};
+    ws.onopen=()=>{state.textContent='已连接';state.classList.add('online');state.classList.remove('offline');button.disabled=false;ws.send(JSON.stringify({type:'audio_state'}));ws.send(JSON.stringify({type:'microphone_state'}));ws.send(JSON.stringify({type:'wake_word_state'}));sendWakeSetup('status');ws.send(JSON.stringify({type:'stop_state'}))};
+    ws.onclose=()=>{stopWakePolling();assistantReply=null;state.textContent='已断网';state.classList.remove('online');state.classList.add('offline');button.disabled=true;stopButton.disabled=true;standbyButton.disabled=true;muteButton.disabled=true;volumeSlider.disabled=true;setTimeout(connect,1500)};
     ws.onerror=()=>ws.close();
     ws.onmessage=e=>{try{receiveMessage(JSON.parse(e.data))}catch{}};
 }
@@ -160,6 +190,7 @@ function selectSettingsTab(selectedTab) {
         tab.tabIndex = selected ? 0 : -1;
         document.getElementById(tab.getAttribute('aria-controls')).hidden = !selected;
     }
+    if (selectedTab.id === 'wakeTab') sendWakeSetup('status');
 }
 settingsTabs.forEach((tab, index) => {
     tab.onclick = () => selectSettingsTab(tab);
@@ -180,8 +211,103 @@ settingsTabs.forEach((tab, index) => {
 settingsToggle.onclick = () => {
     gateway.hidden = !gateway.hidden;
     settingsToggle.setAttribute('aria-expanded', String(!gateway.hidden));
-    if (!gateway.hidden) loadGateway();
+    if (!gateway.hidden) {
+        loadGateway();
+        sendWakeSetup('status');
+    }
 };
+const wakeMode = document.querySelector('#wakeSetupMode');
+const wakeInput = document.querySelector('#customWakeWord');
+const wakePinyin = document.querySelector('#customWakePinyin');
+const wakeForm = document.querySelector('#customWakeForm');
+const wakeTrial = document.querySelector('#wakeTrial');
+const listenWake = document.querySelector('#listenWakeTrial');
+const saveWake = document.querySelector('#saveWakeTrial');
+const attempts = Array.from(document.querySelectorAll('#wakeAttempts li'));
+let ownedTrial = 0;
+let wakePolling = 0;
+function sendWakeSetup(action, fields = {}) {
+    if (ws && ws.readyState === 1) {
+        ws.send(JSON.stringify({type:'wake_setup', action, trial:ownedTrial, ...fields}));
+    } else if (action !== 'status') {
+        wakeWordResult.textContent = '请等待机器人重新连接网页。';
+    }
+}
+function stopWakePolling() {
+    clearInterval(wakePolling);
+    wakePolling = 0;
+}
+function setWakeMode() {
+    const custom = wakeMode.value === 'custom';
+    wakeForm.hidden = !custom;
+    document.querySelector('#useDefaultWake').hidden = custom;
+}
+function showWakeSetup(message) {
+    document.querySelector('#customWakeSettings').hidden = !message.available;
+    document.querySelector('#legacyWakeSettings').hidden = message.available;
+    if (!message.available) {
+        if (message.error) wakeWordResult.textContent = message.error;
+        return;
+    }
+    if (message.action === 'start' && message.trial && !message.error) {
+        ownedTrial = message.trial;
+        stopWakePolling();
+    }
+    if (!message.trial || message.trial !== ownedTrial) {
+        ownedTrial = 0;
+        stopWakePolling();
+    } else if (!wakePolling) {
+        wakePolling = setInterval(() => sendWakeSetup('status'), 400);
+    }
+    if (message.action === 'default' || message.action === 'custom' || message.action === 'save' || !wakeMode.dataset.initialized) {
+        wakeMode.value = message.custom_enabled || ownedTrial ? 'custom' : 'default';
+        wakeMode.dataset.initialized = 'true';
+    }
+    if (!wakeInput.value && !ownedTrial && message.saved_word) {
+        wakeInput.value = message.saved_word;
+        wakePinyin.value = message.saved_pinyin;
+    }
+    setWakeMode();
+    wakeTrial.hidden = !ownedTrial;
+    document.querySelector('#useSavedWake').hidden = !message.saved_word || message.custom_enabled || Boolean(ownedTrial);
+    wakeInput.readOnly = wakePinyin.readOnly = Boolean(ownedTrial);
+    document.querySelector('#startWakeTrial').disabled = Boolean(ownedTrial);
+    if (ownedTrial) {
+        const results = message.results;
+        const next = results.indexOf(0);
+        results.forEach((value, i) => {
+            attempts[i].textContent = value === 1 ? '识别成功' : value === -1 ? '未识别到' :
+                message.listening && i === next ? '请说唤醒词…' : '待测试';
+        });
+        listenWake.disabled = message.listening || next < 0;
+        listenWake.textContent = next < 0 ? '试说完成' : '试说第 ' + (next + 1) + ' 次';
+        saveWake.disabled = next >= 0 || !results.includes(1);
+    }
+    if (message.error || message.action !== 'status' || !ownedTrial) {
+        wakeWordResult.textContent = message.error || (message.custom_enabled ?
+            '当前唤醒词：' + message.saved_word : '当前使用默认唤醒词：你好小智 / Hi ESP');
+    }
+}
+wakeMode.onchange = () => {
+    if (wakeMode.value === 'default' && ownedTrial) sendWakeSetup('cancel');
+    setWakeMode();
+};
+wakeInput.oninput = () => {
+    const value = wakeInput.value.trim();
+    if (window.pinyinPro && /^[\u4e00-\u9fff]{2,8}$/.test(value)) {
+        wakePinyin.value = window.pinyinPro.pinyin(value, {toneType:'none', v:true});
+    } else {
+        wakePinyin.value = '';
+    }
+};
+document.querySelector('#useSavedWake').onclick = () => sendWakeSetup('custom');
+document.querySelector('#useDefaultWake').onclick = () => sendWakeSetup('default');
+document.querySelector('#startWakeTrial').onclick = () => sendWakeSetup('start', {
+    word:wakeInput.value.trim(), pinyin:wakePinyin.value.toLowerCase().trim().replace(/\s+/g, ' ')
+});
+document.querySelector('#cancelWakeTrial').onclick = () => sendWakeSetup('cancel');
+listenWake.onclick = () => {listenWake.disabled=true;sendWakeSetup('listen');};
+saveWake.onclick = () => {saveWake.disabled=true;sendWakeSetup('save');};
 document.querySelector('#wakeWordSave').onclick=()=>{if(!ws||ws.readyState!==1)return;document.querySelector('#wakeWordSave').disabled=true;wakeWordResult.textContent='正在保存…';ws.send(JSON.stringify({type:'set_wake_word_mode',mode:wakeWordSelect.value}))};
 document.querySelector('#gatewaySave').onclick=async()=>{gatewayResult.textContent='正在保存…';try{const body={base_url:document.querySelector('#gatewayUrl').value.trim(),token:document.querySelector('#gatewayToken').value.trim(),authorization:document.querySelector('#gatewayCode').value.trim(),clear_token:document.querySelector('#gatewayClear').checked};await gatewayApi('/api/gateway/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});document.querySelector('#gatewayToken').value='';document.querySelector('#gatewayClear').checked=false;gatewayResult.textContent='保存成功';await loadGateway()}catch(e){gatewayResult.textContent='保存失败：'+e.message}finally{document.querySelector('#gatewayCode').value=''}};
 document.querySelector('#gatewayTest').onclick=async()=>{gatewayResult.textContent='正在连接网关…';try{const x=await gatewayApi('/api/gateway/status');gatewayResult.textContent=JSON.stringify(x,null,2)}catch(e){gatewayResult.textContent='连接失败：'+e.message}};
@@ -222,6 +348,13 @@ esp_err_t TextChatServer::IndexHandler(httpd_req_t* req) {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, kIndexHtml, HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t TextChatServer::WakePinyinHandler(httpd_req_t* req) {
+    extern const unsigned char start[] asm("_binary_wake_pinyin_js_start");
+    extern const unsigned char end[] asm("_binary_wake_pinyin_js_end");
+    httpd_resp_set_type(req, "application/javascript; charset=utf-8");
+    return httpd_resp_send(req, reinterpret_cast<const char*>(start), end - start);
 }
 
 esp_err_t TextChatServer::WebSocketHandler(httpd_req_t* req) {
@@ -287,6 +420,72 @@ esp_err_t TextChatServer::WebSocketHandler(httpd_req_t* req) {
         cJSON_Delete(root);
         GetInstance().PublishWakeWordState();
         return ESP_OK;
+    }
+
+    if (strcmp(type->valuestring, "wake_setup") == 0) {
+        const auto* request = cJSON_GetObjectItem(root, "action");
+        const std::string action = cJSON_IsString(request) ? request->valuestring : "";
+        const auto* trial = cJSON_GetObjectItem(root, "trial");
+        const uint32_t trial_id =
+            cJSON_IsNumber(trial) && trial->valuedouble >= 0 && trial->valuedouble <= UINT32_MAX
+                ? static_cast<uint32_t>(trial->valuedouble)
+                : 0;
+        const auto* word = cJSON_GetObjectItem(root, "word");
+        const auto* pinyin = cJSON_GetObjectItem(root, "pinyin");
+        auto& app = Application::GetInstance();
+        auto& audio = app.GetAudioService();
+        auto operation = WakeSetupAction::Status;
+        if (action == "start")
+            operation = WakeSetupAction::Start;
+        else if (action == "listen")
+            operation = WakeSetupAction::Listen;
+        else if (action == "custom")
+            operation = WakeSetupAction::Custom;
+        else if (action == "default")
+            operation = WakeSetupAction::Default;
+        else if (action == "cancel")
+            operation = WakeSetupAction::Cancel;
+        else if (action == "save")
+            operation = WakeSetupAction::Save;
+        const bool needs_microphone =
+            operation == WakeSetupAction::Start || operation == WakeSetupAction::Listen;
+        WakeSetupStatus status;
+        if (needs_microphone && (app.GetDeviceState() != kDeviceStateIdle ||
+                                 app.IsMicrophoneStandby() || !audio.IsWakeWordRunning())) {
+            status = audio.ConfigureWakeWord(WakeSetupAction::Status, 0, {}, {});
+            status.error = "请先让机器人回到空闲状态，并开启麦克风。";
+        } else {
+            status = audio.ConfigureWakeWord(operation, trial_id,
+                                             cJSON_IsString(word) ? word->valuestring : "",
+                                             cJSON_IsString(pinyin) ? pinyin->valuestring : "");
+        }
+        cJSON_Delete(root);
+        cJSON* reply = cJSON_CreateObject();
+        if (reply == nullptr)
+            return ESP_ERR_NO_MEM;
+        cJSON_AddStringToObject(reply, "type", "wake_setup");
+        cJSON_AddStringToObject(reply, "action", action.c_str());
+        cJSON_AddBoolToObject(reply, "available", status.available);
+        cJSON_AddBoolToObject(reply, "custom_enabled", status.custom_enabled);
+        cJSON_AddBoolToObject(reply, "listening", status.listening);
+        cJSON_AddStringToObject(reply, "saved_word", status.saved_word.c_str());
+        cJSON_AddStringToObject(reply, "saved_pinyin", status.saved_pinyin.c_str());
+        cJSON_AddNumberToObject(reply, "trial", status.trial);
+        cJSON_AddItemToObject(reply, "results",
+                              cJSON_CreateIntArray(status.results.data(), status.results.size()));
+        if (status.error)
+            cJSON_AddStringToObject(reply, "error", status.error);
+        char* json = cJSON_PrintUnformatted(reply);
+        cJSON_Delete(reply);
+        if (json == nullptr)
+            return ESP_ERR_NO_MEM;
+        httpd_ws_frame_t response = {};
+        response.type = HTTPD_WS_TYPE_TEXT;
+        response.payload = reinterpret_cast<uint8_t*>(json);
+        response.len = strlen(json);
+        const auto err = httpd_ws_send_frame(req, &response);
+        cJSON_free(json);
+        return err;
     }
 
     if (strcmp(type->valuestring, "set_wake_word_mode") == 0) {
@@ -487,6 +686,12 @@ bool TextChatServer::Start(uint16_t port) {
         .handler = IndexHandler,
         .user_ctx = nullptr,
     };
+    const httpd_uri_t pinyin_uri = {
+        .uri = "/wake-pinyin.js",
+        .method = HTTP_GET,
+        .handler = WakePinyinHandler,
+        .user_ctx = nullptr,
+    };
     const httpd_uri_t websocket_uri = {
         .uri = "/ws",
         .method = HTTP_GET,
@@ -513,6 +718,7 @@ bool TextChatServer::Start(uint16_t port) {
         .user_ctx = nullptr,
     };
     if (httpd_register_uri_handler(server, &index_uri) != ESP_OK ||
+        httpd_register_uri_handler(server, &pinyin_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &websocket_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &gateway_config_get_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &gateway_config_post_uri) != ESP_OK ||

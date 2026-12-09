@@ -1,6 +1,7 @@
 #ifndef AUDIO_ENGINE_H
 #define AUDIO_ENGINE_H
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -10,6 +11,19 @@
 #include <model_path.h>
 
 #include "audio_codec.h"
+
+enum class WakeSetupAction { Status, Start, Listen, Save, Cancel, Default, Custom };
+
+struct WakeSetupStatus {
+    bool available = false;
+    bool listening = false;
+    bool custom_enabled = false;
+    uint32_t trial = 0;
+    std::array<int, 3> results{};  // 0 pending, 1 detected, -1 timed out
+    std::string saved_word;
+    std::string saved_pinyin;
+    const char* error = nullptr;
+};
 
 class AudioEngine {
 public:
@@ -32,6 +46,12 @@ public:
     virtual void OnWakeWordDetected(std::function<void(const std::string& wake_word)> callback) = 0;
     virtual void OnOutput(std::function<void(std::vector<int16_t>&& data)> callback) = 0;
     virtual void OnVadStateChange(std::function<void(bool speaking)> callback) = 0;
+
+    virtual bool UsesWebWakeProfiles() const { return false; }
+    virtual WakeSetupStatus ConfigureWakeWord(WakeSetupAction, uint32_t, const std::string&,
+                                              const std::string&) {
+        return {};
+    }
 
     virtual void EncodeWakeWordData() = 0;
     virtual bool GetWakeWordOpus(std::vector<uint8_t>& opus) = 0;

@@ -123,6 +123,8 @@ public:
     std::unique_ptr<AudioStreamPacket> PopWakeWordPacket();
     const std::string& GetLastWakeWord() const;
     std::vector<std::string> GetWakeWords() const;
+    WakeSetupStatus ConfigureWakeWord(WakeSetupAction action, uint32_t trial,
+                                      const std::string& word, const std::string& pinyin);
     bool IsVoiceDetected() const { return voice_detected_; }
     bool IsIdle();
     bool IsPlaybackIdle();
@@ -198,7 +200,7 @@ private:
     // For server AEC
     FixedQueue<uint32_t, MAX_TIMESTAMPS_IN_QUEUE> timestamp_queue_;
 
-    bool audio_engine_initialized_ = false;
+    std::atomic<bool> audio_engine_initialized_{false};
     bool voice_detected_ = false;
 #if CONFIG_USE_DEVICE_AEC
     bool device_aec_enabled_ = true;
