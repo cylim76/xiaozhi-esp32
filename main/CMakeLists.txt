@@ -1269,6 +1269,19 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
                         PRIVATE BUILTIN_TEXT_FONT=${BUILTIN_TEXT_FONT} BUILTIN_ICON_FONT=${BUILTIN_ICON_FONT}
                         PRIVATE TEXT_FONT_SIZE=${TEXT_FONT_SIZE} TEXT_FONT_BPP=${TEXT_FONT_BPP}
                         )
+    if(CONFIG_LV_USE_QRCODE)
+        # LVGL and esp_emote_gfx each bundle qrcodegen. Keep LVGL's private
+        # encoder symbols distinct without changing either component's API.
+        idf_component_get_property(lvgl_qr_lib lvgl__lvgl COMPONENT_LIB)
+        foreach(symbol IN ITEMS
+                encodeText encodeBinary encodeSegments encodeSegmentsAdvanced
+                isAlphanumeric isNumeric calcSegmentBufferSize makeBytes makeNumeric
+                makeAlphanumeric makeEci getSize getModule version2size getMinFitVersion)
+            target_compile_definitions(${lvgl_qr_lib} PRIVATE
+                "qrcodegen_${symbol}=lvgl_qrcodegen_${symbol}")
+        endforeach()
+    endif()
+
     # ESP32-S3 LVGL builtin pool: PSRAM boards allocate it from PSRAM.
     # Boards that set CONFIG_SPIRAM=n must not keep the 1MB chip-default
     # pool as a .dram0.bss array (build.py also switches those variants

@@ -5,6 +5,9 @@
 #include "system_info.h"
 #include "settings.h"
 #include "assets/lang_config.h"
+#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+#include "boards/bread-compact-wifi-lcd/text_chat_server.h"
+#endif
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -173,6 +176,12 @@ void WifiBoard::OnWifiConnectTimeout(void* arg) {
 }
 
 void WifiBoard::StartWifiConfigMode() {
+#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+    if (!TextChatServer::GetInstance().Stop()) {
+        ESP_LOGE(TAG, "Cannot enter Wi-Fi config mode while text chat holds the HTTP port");
+        return;
+    }
+#endif
     in_config_mode_ = true;
     // Transition to wifi configuring state
     Application::GetInstance().SetDeviceState(kDeviceStateWifiConfiguring);
