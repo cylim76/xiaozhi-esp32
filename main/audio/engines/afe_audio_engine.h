@@ -43,6 +43,9 @@ public:
     void OnOutput(std::function<void(std::vector<int16_t>&& data)> callback) override;
     void OnVadStateChange(std::function<void(bool speaking)> callback) override;
 
+    bool UsesWebWakeProfiles() const override { return web_custom_available_; }
+    WakeSetupStatus ConfigureWakeWord(WakeSetupAction action, uint32_t trial,
+                                      const std::string& word, const std::string& pinyin) override;
     void EncodeWakeWordData() override;
     bool GetWakeWordOpus(std::vector<uint8_t>& opus) override;
     const std::string& GetLastDetectedWakeWord() const override { return last_detected_wake_word_; }
@@ -83,6 +86,19 @@ private:
     WakeDetector wake_detector_ = WakeDetector::kNone;
 
     std::unique_ptr<CustomWakeWord> custom_wake_word_;
+    bool web_custom_available_ = false;
+    mutable std::mutex wake_setup_mutex_;
+    bool custom_enabled_ = false;
+    std::string saved_word_, saved_pinyin_, draft_word_, draft_pinyin_;
+    WakeSetupStatus wake_setup_;
+    uint32_t next_trial_ = 0;
+    int64_t trial_deadline_ = 0;
+    int64_t attempt_deadline_ = 0;
+    size_t trial_attempt_ = 0;
+    bool SetWebWakeCommand(const std::string& word, const std::string& pinyin);
+    void CancelWakeTrial();
+    void UpdateWakeTrial(int64_t now);
+    void InvalidateWakeAudio();
     std::vector<std::string> wake_words_;
     std::string last_detected_wake_word_;
     std::vector<int16_t> input_buffer_;
@@ -107,7 +123,7 @@ private:
     void ApplyAfeControls();
     void ApplyPendingReset();
     void OutputRawAudio(const std::vector<int16_t>& data);
-    void HandleWakeWordResult(const afe_fetch_result_t* result);
+    void HandleWakeWordResult(const afe_fetch_result_t* result, uint32_t generation);
     void HandleVoiceResult(const afe_fetch_result_t* result);
 };
 

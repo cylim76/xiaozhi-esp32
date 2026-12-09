@@ -7,7 +7,8 @@
             "default_wake_words": ["nihaoxiaozhi", "hiesp"],
             "sdkconfig_append": [
                 "CONFIG_LCD_ST7789_240X320=y",
-                "CONFIG_HTTPD_WS_SUPPORT=y"
+                "CONFIG_HTTPD_WS_SUPPORT=y",
+                "CONFIG_SR_MN_CN_MULTINET7_QUANT=y"
             ]
         }
     ]

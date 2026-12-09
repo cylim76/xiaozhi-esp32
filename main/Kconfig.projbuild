@@ -971,6 +971,12 @@ choice DISPLAY_STYLE
             || BOARD_TYPE_ESP_SENSAIRSHUTTLE || BOARD_TYPE_STACKCHAN
 endchoice
 
+config WEB_RUNTIME_WAKE_WORD
+    bool
+    default y if BOARD_TYPE_BREAD_COMPACT_WIFI_LCD && USE_AFE_WAKE_WORD
+    help
+        Allow the local web page to switch between WakeNet and Chinese MultiNet.
+
 config JC4827W543_EXTERNAL_AMP
     bool "JC4827W543: external I2S amplifier instead of the on-board NS4168"
     depends on BOARD_TYPE_GUITION_JC4827W543

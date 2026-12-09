@@ -95,7 +95,8 @@ void AudioService::Initialize(AudioCodec* codec) {
         }
     });
     audio_engine_->OnWakeWordDetected([this](const std::string& wake_word) {
-        if (!WakeWordSettings::GetInstance().IsAllowed(wake_word)) {
+        if (!audio_engine_->UsesWebWakeProfiles() &&
+            !WakeWordSettings::GetInstance().IsAllowed(wake_word)) {
             ESP_LOGI(TAG, "Ignoring disabled wake word: %s", wake_word.c_str());
             audio_engine_->EnableWakeWordDetection(true);
             xEventGroupSetBits(event_group_, AS_EVENT_WAKE_WORD_RUNNING);
@@ -657,11 +658,22 @@ const std::string& AudioService::GetLastWakeWord() const {
     return audio_engine_ ? audio_engine_->GetLastDetectedWakeWord() : empty;
 }
 
+WakeSetupStatus AudioService::ConfigureWakeWord(WakeSetupAction action, uint32_t trial,
+                                                const std::string& word,
+                                                const std::string& pinyin) {
+    if (!audio_engine_initialized_) {
+        return {};
+    }
+    return audio_engine_->ConfigureWakeWord(action, trial, word, pinyin);
+}
+
 std::vector<std::string> AudioService::GetWakeWords() const {
     if (!audio_engine_initialized_) {
         return {};
     }
-    return WakeWordSettings::GetInstance().Filter(audio_engine_->GetWakeWords());
+    auto words = audio_engine_->GetWakeWords();
+    return audio_engine_->UsesWebWakeProfiles() ? words
+                                                : WakeWordSettings::GetInstance().Filter(words);
 }
 
 std::unique_ptr<AudioStreamPacket> AudioService::PopWakeWordPacket() {
