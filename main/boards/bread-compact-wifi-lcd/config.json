@@ -4,10 +4,10 @@
     "builds": [
         {
             "name": "bread-compact-wifi-lcd",
+            "default_wake_words": ["nihaoxiaozhi", "hiesp"],
             "sdkconfig_append": [
                 "CONFIG_LCD_ST7789_240X320=y",
-                "CONFIG_HTTPD_WS_SUPPORT=y",
-                "CONFIG_SR_WN_WN9_HIESP=y"
+                "CONFIG_HTTPD_WS_SUPPORT=y"
             ]
         }
     ]

@@ -1622,25 +1622,41 @@ def build_board(
             ([option.split("=", 1)[0]], "--language")
         )
         wake_word_supported = _board_supports_wake_word(target, sdkconfig_append)
-        requested_wake_word = wake_word
-        if requested_wake_word is None:
-            requested_wake_word = "disabled"
-            if wake_word_supported:
-                requested_wake_word = (
-                    "nihaoxiaozhi" if selected_language in {"zh-CN", "zh-TW"} else "hiesp"
+        if wake_word is not None:
+            requested_wake_words = [wake_word]
+        elif not wake_word_supported:
+            requested_wake_words = ["disabled"]
+        elif "default_wake_words" in build:
+            requested_wake_words = build["default_wake_words"]
+            if (
+                not isinstance(requested_wake_words, list)
+                or not 1 <= len(requested_wake_words) <= (2 if target in _AFE_WAKE_WORD_TARGETS else 1)
+                or any(
+                    not isinstance(word, str) or word.strip().casefold() == "disabled"
+                    for word in requested_wake_words
                 )
-        (
-            selected_wake_word,
-            wake_word_options,
-            wake_word_symbols,
-        ) = _wake_word_sdkconfig_options(requested_wake_word, target)
-        if selected_wake_word != "disabled" and not wake_word_supported:
-            raise ValueError(
-                f"Wake-word detection is disabled or unsupported for {final_name!r}; "
-                "check the board opt-out and target PSRAM requirements."
+            ):
+                raise ValueError(f"Invalid default_wake_words for {final_name!r}")
+        else:
+            requested_wake_words = [
+                "nihaoxiaozhi" if selected_language in {"zh-CN", "zh-TW"} else "hiesp"
+            ]
+
+        selected_wake_words: list[str] = []
+        configured_wake_words: list[str] = []
+        for requested_wake_word in requested_wake_words:
+            selected_model, options, symbols = _wake_word_sdkconfig_options(
+                requested_wake_word, target
             )
-        user_options.extend(wake_word_options)
-        validation_symbols.append((wake_word_symbols, "--wake-word"))
+            if selected_model != "disabled" and not wake_word_supported:
+                raise ValueError(
+                    f"Wake-word detection is disabled or unsupported for {final_name!r}; "
+                    "check the board opt-out and target PSRAM requirements."
+                )
+            selected_wake_words.append(selected_model)
+            user_options.extend(options)
+            configured_wake_words.extend(symbols)
+        validation_symbols.append((list(dict.fromkeys(configured_wake_words)), "--wake-word"))
 
         # A build entry may carry semantic defaults to preserve an existing
         # board-specific behavior after it moves out of hardcoded C++.
@@ -1671,7 +1687,7 @@ def build_board(
         if manufacturer:
             print(f"manufacturer: {manufacturer}")
         print(f"language: {selected_language}")
-        print(f"wake_word: {selected_wake_word}")
+        print(f"wake_word: {', '.join(selected_wake_words)}")
         if selected_build_options is not None:
             print(
                 "build_options: "
@@ -1791,7 +1807,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         metavar="MODEL",
         help=(
             "Wake-word model (for example wn9_jarvis_tts), "
-            "'nihaoxiaozhi', 'hiesp', or 'disabled'. Defaults to nihaoxiaozhi "
+            "'nihaoxiaozhi', 'hiesp', or 'disabled'. Uses board defaults when available; otherwise nihaoxiaozhi "
             "for zh-CN/zh-TW and hiesp otherwise; disabled on unsupported boards"
         ),
     )

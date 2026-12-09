@@ -1583,12 +1583,19 @@ class LanguageBuildTests(unittest.TestCase):
                                 model = "WN9S_NIHAOXIAOZHI" if chinese else "WN9S_HIESP"
                             else:
                                 model = "WN9_NIHAOXIAOZHI_TTS" if chinese else "WN9_HIESP"
-                            self.assertEqual(models, [f"CONFIG_SR_WN_{model}=y"])
-                            validate.assert_any_call(
-                                ["CONFIG_USE_AFE_WAKE_WORD" if target in {"esp32s3", "esp32s31", "esp32p4"}
-                                 else "CONFIG_USE_ESP_WAKE_WORD", f"CONFIG_SR_WN_{model}"],
-                                "--wake-word",
+                            expected_models = (
+                                ["WN9_NIHAOXIAOZHI_TTS", "WN9_HIESP"]
+                                if name == "bread-compact-wifi-lcd"
+                                else [model]
                             )
+                            model_symbols = [f"CONFIG_SR_WN_{name}" for name in expected_models]
+                            self.assertEqual(models, [f"{symbol}=y" for symbol in model_symbols])
+                            implementation = (
+                                "CONFIG_USE_AFE_WAKE_WORD"
+                                if target in {"esp32s3", "esp32s31", "esp32p4"}
+                                else "CONFIG_USE_ESP_WAKE_WORD"
+                            )
+                            validate.assert_any_call([implementation, *model_symbols], "--wake-word")
                         else:
                             self.assertEqual(models, [])
                             self.assertIn("CONFIG_WAKE_WORD_DISABLED=y", fragment)
@@ -1631,18 +1638,19 @@ class LanguageBuildTests(unittest.TestCase):
                 ("zh-TW", "wn9_jarvis_tts", "CONFIG_SR_WN_WN9_JARVIS_TTS=y"),
                 ("en-US", "disabled", None),
             ):
-                with self.subTest(language=language, wake_word=wake_word):
-                    build.build_board(
-                        "bread-compact-wifi", name_filter="bread-compact-wifi",
-                        language=language, wake_word=wake_word, idf_version=(6, 1, 0),
-                    )
-                    fragment = configure.call_args.args[1]
-                    self.assertEqual(
-                        [item for item in fragment if item.startswith("CONFIG_SR_WN_")],
-                        [] if expected is None else [expected],
-                    )
-                    if expected is None:
-                        self.assertIn("CONFIG_WAKE_WORD_DISABLED=y", fragment)
+                for board in ("bread-compact-wifi", "bread-compact-wifi-lcd"):
+                    with self.subTest(board=board, language=language, wake_word=wake_word):
+                        build.build_board(
+                            board, name_filter=board,
+                            language=language, wake_word=wake_word, idf_version=(6, 1, 0),
+                        )
+                        fragment = configure.call_args.args[1]
+                        self.assertEqual(
+                            [item for item in fragment if item.startswith("CONFIG_SR_WN_")],
+                            [] if expected is None else [expected],
+                        )
+                        if expected is None:
+                            self.assertIn("CONFIG_WAKE_WORD_DISABLED=y", fragment)
 
     def test_unavailable_wake_word_is_rejected_before_sdk_mutations(self):
         with self.mock_idf() as (prepare, configure, _):
