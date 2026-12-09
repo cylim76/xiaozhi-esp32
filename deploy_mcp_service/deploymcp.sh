@@ -1,39 +1,10 @@
 #!/usr/bin/env bash
-# Installs the KO5 XiaoZhi web-search bridge on a new Ubuntu 24.04 systemd host.
+# Shared runtime payload and entry point for the XiaoZhi MCP manager.
 set +x
 set -euo pipefail
 umask 022
 
-app_dir=/opt/xiaozhi-mcp
-env_file=/etc/xiaozhi-mcp.env
-service=xiaozhi-mcp.service
-service_user=xiaozhi-mcp
-unit_file=/etc/systemd/system/$service
-pending_marker=$app_dir/.deploymcp-installing
-bridge_url=https://github.com/78/mcp-calculator.git
-bridge_commit=c537f71d61fd73b47d6c8955b5df6d3721acf4e4
-default_model=gpt-6.2-sol
-
-die() {
-    printf 'deploymcp: %s\n' "$*" >&2
-    exit 1
-}
-
-usage() {
-    cat <<'USAGE'
-Usage:
-  sudo bash deploymcp.sh
-  sudo --preserve-env=MCP_ENDPOINT,OPENAI_API_KEY,OPENAI_MODEL bash deploymcp.sh
-  bash deploymcp.sh --extract DIR
-  bash deploymcp.sh --help
-
-Installs on a new Ubuntu 24.04 host with systemd. Interactive installation
-reads both credentials without echo. Non-interactive installation reads
-MCP_ENDPOINT and OPENAI_API_KEY from the environment; OPENAI_MODEL is optional.
-An existing service or credentials file is left alone.
---extract writes web_search.py, requirements.lock and the unit for manual setup.
-USAGE
-}
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 
 emit_search() {
     cat <<'XIAOZHI_WEB_SEARCH_PY'
@@ -307,158 +278,18 @@ websockets==17.4
 XIAOZHI_REQUIREMENTS_LOCK
 }
 
-emit_unit() {
-    cat <<'XIAOZHI_SYSTEMD_UNIT'
-[Unit]
-Description=XiaoZhi MCP Web Search Bridge
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=xiaozhi-mcp
-Group=xiaozhi-mcp
-WorkingDirectory=/opt/xiaozhi-mcp
-EnvironmentFile=/etc/xiaozhi-mcp.env
-ExecStart=/opt/xiaozhi-mcp/.venv/bin/python /opt/xiaozhi-mcp/mcp_pipe.py /opt/xiaozhi-mcp/web_search.py
-Restart=on-failure
-RestartSec=10s
-TimeoutStopSec=20s
-NoNewPrivileges=true
-PrivateTmp=true
-PrivateDevices=true
-ProtectSystem=strict
-ProtectHome=true
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-RestrictSUIDSGID=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-LockPersonality=true
-MemoryMax=512M
-
-[Install]
-WantedBy=multi-user.target
-XIAOZHI_SYSTEMD_UNIT
-}
-
-extract_bundle() (
-    local target=$1 name
-    mkdir -p -- "$target"
-    for name in web_search.py requirements.lock xiaozhi-mcp.service; do
-        [[ ! -e $target/$name && ! -L $target/$name ]] ||
-            die "Refusing to overwrite $target/$name"
-    done
-
-    set -o noclobber
-    emit_search > "$target/web_search.py"
-    emit_requirements > "$target/requirements.lock"
-    emit_unit > "$target/xiaozhi-mcp.service"
-    printf 'Extracted web_search.py, requirements.lock and xiaozhi-mcp.service to %s\n' "$target"
-)
-
-install_service() {
-    (( EUID == 0 )) || die 'Run installation with sudo.'
-    [[ -d /run/systemd/system ]] || die 'A running systemd system manager is required.'
-    command -v apt-get >/dev/null || die 'This installer expects Ubuntu 24.04 with apt.'
-    command -v flock >/dev/null || die 'Install util-linux for the flock command first.'
-
-    exec 9>/run/lock/xiaozhi-mcp-deploy.lock
-    flock -n 9 || die 'Another installation is in progress.'
-    if [[ -e $env_file || -L $env_file || -e $unit_file || -L $unit_file ]] ||
-       systemctl cat "$service" >/dev/null 2>&1; then
-        die "Existing $service or $env_file found. To reconfigure, edit $env_file and restart $service."
+if [[ ${1:-} == --extract ]]; then
+    if [[ $# != 2 || -z $2 ]]; then
+        printf 'Usage: bash deploymcp.sh --extract DIR\n' >&2
+        exit 2
     fi
-    if [[ -L $app_dir || ( -e $app_dir && ! -f $pending_marker ) ]]; then
-        die "Existing $app_dir found. Move it aside before a new installation."
-    fi
-
-    local endpoint=${MCP_ENDPOINT:-} api_key=${OPENAI_API_KEY:-}
-    local model=${OPENAI_MODEL:-$default_model}
-    unset MCP_ENDPOINT OPENAI_API_KEY OPENAI_MODEL
-
-    if [[ -z $endpoint ]]; then
-        [[ -t 0 ]] || die 'Set MCP_ENDPOINT for non-interactive installation.'
-        read -rsp 'XiaoZhi MCP endpoint: ' endpoint
-        printf '\n'
-    fi
-    if [[ -z $api_key ]]; then
-        [[ -t 0 ]] || die 'Set OPENAI_API_KEY for non-interactive installation.'
-        read -rsp 'OpenAI API key: ' api_key
-        printf '\n'
-    fi
-    [[ $endpoint =~ ^wss://[^/[:space:]]+ && $endpoint != *[[:space:]]* && $endpoint != *"'"* ]] ||
-        die 'MCP_ENDPOINT must be a complete wss:// URL without spaces or single quotes.'
-    [[ $api_key =~ ^sk-[A-Za-z0-9_-]+$ ]] ||
-        die 'OPENAI_API_KEY must be an OpenAI secret key beginning with sk-.'
-    [[ $model =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ ]] ||
-        die 'OPENAI_MODEL contains an invalid character.'
-
-    printf '%s\n' 'Installing Git, CA certificates and Python 3.12...'
-    apt-get update
-    DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates git python3.12 python3.12-venv
-
-    if ! getent group "$service_user" >/dev/null; then
-        groupadd --system "$service_user"
-    fi
-    if ! id -u "$service_user" >/dev/null 2>&1; then
-        useradd --system --gid "$service_user" --home-dir "$app_dir" \
-            --no-create-home --shell /usr/sbin/nologin "$service_user"
-    fi
-
-    if [[ ! -d $app_dir ]]; then
-        install -d -m 0755 "$app_dir"
-        touch "$pending_marker"
-    fi
-    printf '%s\n' 'Installing the pinned XiaoZhi bridge and search tool...'
-    git -C "$app_dir" init --quiet
-    git -C "$app_dir" fetch --quiet --no-tags --depth=1 "$bridge_url" "$bridge_commit"
-    git -C "$app_dir" checkout --quiet --detach "$bridge_commit"
-    emit_search > "$app_dir/web_search.py"
-    emit_requirements > "$app_dir/requirements.lock"
-
-    python3.12 -m venv "$app_dir/.venv"
-    local python=$app_dir/.venv/bin/python
-    "$python" -m pip --disable-pip-version-check install -r "$app_dir/requirements.lock"
-    "$python" -m pip check
+    mkdir -p -- "$2"
     (
-        cd "$app_dir"
-        runuser -u "$service_user" -- "$python" -B -c 'import httpx, websockets, web_search'
-    )
-
-    (
-        umask 077
         set -o noclobber
-        printf "MCP_ENDPOINT='%s'\nOPENAI_API_KEY='%s'\nOPENAI_MODEL='%s'\n" \
-            "$endpoint" "$api_key" "$model" > "$env_file"
+        emit_search > "$2/web_search.py"
+        emit_requirements > "$2/requirements.lock"
     )
-    chown root:"$service_user" "$env_file"
-    chmod 0640 "$env_file"
-    unset endpoint api_key
+    exit 0
+fi
 
-    (set -o noclobber; emit_unit > "$unit_file")
-    systemctl daemon-reload
-    systemctl enable --now "$service"
-    systemctl is-active --quiet "$service" ||
-        die "Service failed to start. Check journalctl -u $service."
-    unlink "$pending_marker"
-    printf 'Started %s. Refresh the XiaoZhi MCP tool list and verify web_search.\n' "$service"
-}
-
-case "${1:-}" in
-    --extract)
-        [[ $# -eq 2 && -n $2 ]] || die 'Usage: bash deploymcp.sh --extract DIR'
-        extract_bundle "$2"
-        ;;
-    --help|-h)
-        [[ $# -eq 1 ]] || die 'Usage: bash deploymcp.sh --help'
-        usage
-        ;;
-    '')
-        [[ $# -eq 0 ]] || die 'See --help.'
-        install_service
-        ;;
-    *)
-        die 'Unknown option. See --help.'
-        ;;
-esac
+exec python3 "$script_dir/mcp_admin.py" "$@"
