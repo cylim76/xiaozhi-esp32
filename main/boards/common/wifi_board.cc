@@ -5,6 +5,9 @@
 #include "system_info.h"
 #include "settings.h"
 #include "assets/lang_config.h"
+#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+#include "boards/bread-compact-wifi-lcd/text_chat_server.h"
+#endif
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -142,6 +145,11 @@ void WifiBoard::OnNetworkEvent(NetworkEvent event, const std::string& data) {
         case NetworkEvent::WifiConfigModeExit:
             ESP_LOGI(TAG, "WiFi config mode exited");
             in_config_mode_ = false;
+#ifdef CONFIG_USE_HOTSPOT_WIFI_PROVISIONING
+            Application::GetInstance().Schedule([]() {
+                Board::GetInstance().GetDisplay()->HideWifiProvisioning();
+            });
+#endif
             // Try to connect with the new credentials
             TryWifiConnect();
             break;
@@ -168,6 +176,12 @@ void WifiBoard::OnWifiConnectTimeout(void* arg) {
 }
 
 void WifiBoard::StartWifiConfigMode() {
+#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+    if (!TextChatServer::GetInstance().Stop()) {
+        ESP_LOGE(TAG, "Cannot enter Wi-Fi config mode while text chat holds the HTTP port");
+        return;
+    }
+#endif
     in_config_mode_ = true;
     // Transition to wifi configuring state
     Application::GetInstance().SetDeviceState(kDeviceStateWifiConfiguring);
@@ -178,12 +192,18 @@ void WifiBoard::StartWifiConfigMode() {
 
     // Show config prompt after a short delay
     Application::GetInstance().Schedule([&wifi_manager]() {
+        if (!wifi_manager.IsConfigMode()) {
+            return;
+        }
+        const auto ssid = wifi_manager.GetApSsid();
+        const auto url = wifi_manager.GetApWebUrl();
         std::string hint = Lang::Strings::CONNECT_TO_HOTSPOT;
-        hint += wifi_manager.GetApSsid();
+        hint += ssid;
         hint += Lang::Strings::ACCESS_VIA_BROWSER;
-        hint += wifi_manager.GetApWebUrl();
+        hint += url;
 
         Application::GetInstance().Alert(Lang::Strings::WIFI_CONFIG_MODE, hint.c_str(), "gear", Lang::Sounds::OGG_WIFICONFIG);
+        Board::GetInstance().GetDisplay()->ShowWifiProvisioning(ssid, url);
     });
 #elif CONFIG_USE_ESP_BLUFI_WIFI_PROVISIONING
     auto &blufi = Blufi::GetInstance();

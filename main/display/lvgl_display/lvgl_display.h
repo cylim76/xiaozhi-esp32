@@ -22,6 +22,8 @@ public:
     virtual ~LvglDisplay();
 
     virtual void SetStatus(const char* status);
+    void ShowWifiProvisioning(const std::string& ssid, const std::string& url) override;
+    void HideWifiProvisioning() override;
     virtual void ShowNotification(const char* notification, int duration_ms = 3000);
     virtual void ShowNotification(const std::string& notification, int duration_ms = 3000);
     virtual void SetPreviewImage(std::unique_ptr<LvglImage> image) override;
@@ -37,6 +39,7 @@ protected:
     esp_pm_lock_handle_t pm_lock_ = nullptr;
     lv_display_t* display_ = nullptr;
 
+    lv_obj_t* wifi_provisioning_panel_ = nullptr;
     lv_obj_t* network_label_ = nullptr;
     lv_obj_t* status_label_ = nullptr;
     lv_obj_t* notification_label_ = nullptr;

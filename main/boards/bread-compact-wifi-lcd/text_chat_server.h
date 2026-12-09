@@ -5,13 +5,15 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 
 class TextChatServer {
 public:
     static TextChatServer& GetInstance();
 
-    bool Start(uint16_t port = 8080);
+    bool Start(uint16_t port = 80);
+    bool Stop();
     void PublishMessage(const char* role, const std::string& text, const char* event = nullptr);
 
 private:
@@ -26,6 +28,7 @@ private:
     static esp_err_t GatewayConfigPostHandler(httpd_req_t* req);
     static esp_err_t GatewayStatusHandler(httpd_req_t* req);
     static void BroadcastJob(void* arg);
+    void QueueBroadcast(char* json);
 
     void SetMuted(bool muted);
     void SetVolume(int volume);
@@ -37,6 +40,8 @@ private:
     void PublishWakeWordState(const char* error = nullptr);
     void PublishStopState(const char* message = nullptr);
 
+    std::mutex lifecycle_mutex_;
+    std::mutex broadcast_mutex_;
     httpd_handle_t server_handle_ = nullptr;
     int unmuted_volume_ = 70;
     std::atomic<bool> stop_in_progress_{false};

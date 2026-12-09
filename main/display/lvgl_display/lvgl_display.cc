@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <esp_err.h>
 #include <esp_log.h>
 #include <material_symbols.h>
@@ -315,6 +316,63 @@ void LvglDisplay::SetPowerSaveMode(bool on) {
     } else {
         SetChatMessage("system", "");
         SetEmotion("neutral");
+    }
+}
+
+void LvglDisplay::ShowWifiProvisioning(const std::string& ssid, const std::string& url) {
+#if LV_USE_QRCODE
+    DisplayLockGuard lock(this);
+    if (!lock || display_ == nullptr || wifi_provisioning_panel_ != nullptr) {
+        return;
+    }
+
+    constexpr int kMinQrSize = 36;
+    const bool horizontal = width_ >= 112 && width_ >= height_ + 48;
+    const int qr_size = std::min({width_ - (horizontal ? 80 : 8),
+                                  height_ - (horizontal ? 0 : 44), 132});
+    if (qr_size < kMinQrSize) {
+        return;
+    }
+
+    auto panel = lv_obj_create(lv_display_get_layer_top(display_));
+    lv_obj_remove_style_all(panel);
+    lv_obj_set_size(panel, lv_pct(100), lv_pct(100));
+    lv_obj_set_style_bg_color(panel, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(panel, lv_color_black(), 0);
+    lv_obj_set_style_pad_column(panel, 4, 0);
+    lv_obj_set_style_pad_row(panel, 4, 0);
+    lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_flow(panel, horizontal ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    auto label = lv_label_create(panel);
+    lv_obj_set_width(label, horizontal ? width_ - qr_size - 12 : width_ - 8);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    lv_label_set_text_fmt(label, "Wi-Fi\n%s", ssid.c_str());
+
+    auto qr = lv_qrcode_create(panel);
+    lv_qrcode_set_size(qr, qr_size);
+    lv_qrcode_set_dark_color(qr, lv_color_black());
+    lv_qrcode_set_light_color(qr, lv_color_white());
+    lv_qrcode_set_quiet_zone(qr, true);
+    if (lv_qrcode_update(qr, url.data(), url.size()) != LV_RESULT_OK) {
+        lv_obj_delete(panel);
+        return;
+    }
+    wifi_provisioning_panel_ = panel;
+#endif
+}
+
+void LvglDisplay::HideWifiProvisioning() {
+    if (display_ == nullptr) {
+        return;
+    }
+    DisplayLockGuard lock(this);
+    if (lock && wifi_provisioning_panel_ != nullptr) {
+        lv_obj_delete(wifi_provisioning_panel_);
+        wifi_provisioning_panel_ = nullptr;
     }
 }
 

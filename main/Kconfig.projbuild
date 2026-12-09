@@ -686,7 +686,7 @@ config BREAD_COMPACT_LCD_TEXT_CHAT
     default y if BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
     select HTTPD_WS_SUPPORT
     help
-        Host the LAN text chat page on port 8080 for the breadboard LCD build.
+        Host the LAN text chat page on the default HTTP port for the breadboard LCD build.
 
 config RESPEAKER_I2S_EXTERNAL_CLOCK_48K
     bool "ReSpeaker: XMOS supplies 48 kHz I2S clocks"
@@ -1106,6 +1106,7 @@ menu "WiFi Configuration Method"
     config USE_HOTSPOT_WIFI_PROVISIONING
         bool "Hotspot"
         default y
+        select LV_USE_QRCODE if !USE_EMOTE_MESSAGE_STYLE
         help
             Use WiFi Hotspot to transmit WiFi configuration data
     config USE_ESP_BLUFI_WIFI_PROVISIONING
