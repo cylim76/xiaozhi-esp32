@@ -8,7 +8,9 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <frontend_util.h>
+#include <nvs.h>
 #include <tensorflow/lite/micro/micro_resource_variable.h>
+#include <vector>
 
 // Model and preprocessing are based on AgentDeck (MIT).
 // See models/LICENSE-AgentDeck.txt for the copyright notice.
@@ -25,6 +27,9 @@ constexpr uint8_t kScoreCutoff = 128;
 constexpr size_t kConsecutiveScores = 5;
 constexpr uint32_t kWarmupInferences = 50;
 constexpr int64_t kDetectionCooldownUs = 1'000'000;
+constexpr char kWakeNamespace[] = "wake_word";
+constexpr char kKoreanKey[] = "ko_model";
+constexpr size_t kRecordPrefix = 2;
 }  // namespace
 
 void KoreanWakeWord::HeapFree::operator()(uint8_t* ptr) const {
@@ -97,6 +102,7 @@ bool KoreanWakeWord::Initialize() {
         return false;
     }
     FrontendReset(&frontend_);
+    LoadCustom();
     ready_ = true;
     ESP_LOGI(kTag, "MODEL_READY word=%s arena=%u cutoff=%u", kWord,
              static_cast<unsigned>(interpreter_->arena_used_bytes()),
@@ -105,11 +111,22 @@ bool KoreanWakeWord::Initialize() {
 }
 
 void KoreanWakeWord::Reset() {
+    std::lock_guard lock(mutex_);
+    ResetLocked();
+}
+
+void KoreanWakeWord::ResetLocked() {
     if (!ready_) {
         return;
     }
     slice_ = consecutive_ = warmup_ = 0;
     next_detection_us_ = 0;
+    energy_total_ = energy_samples_ = 0;
+    reset_on_feed_ = false;
+    custom_model_.Reset();
+    if (trial_model_) {
+        trial_model_->Reset();
+    }
     FrontendReset(&frontend_);
     ready_ = interpreter_->Reset() == kTfLiteOk;
     if (!ready_) {
@@ -117,9 +134,13 @@ void KoreanWakeWord::Reset() {
     }
 }
 
-bool KoreanWakeWord::Feed(std::span<const int16_t> pcm) {
+std::string KoreanWakeWord::Feed(std::span<const int16_t> pcm) {
+    std::lock_guard lock(mutex_);
+    if (reset_on_feed_) {
+        ResetLocked();
+    }
     if (!ready_) {
-        return false;
+        return {};
     }
     while (!pcm.empty()) {
         size_t consumed = 0;
@@ -127,8 +148,41 @@ bool KoreanWakeWord::Feed(std::span<const int16_t> pcm) {
         if (consumed == 0) {
             break;
         }
+        if (custom_enabled_ || trial_model_) {
+            for (auto sample : pcm.first(consumed)) {
+                const int32_t value = sample;
+                energy_total_ += value * value;
+            }
+            energy_samples_ += consumed;
+        }
         pcm = pcm.subspan(consumed);
         if (features.size != kFeatureChannels) {
+            continue;
+        }
+        if (custom_enabled_ || trial_model_) {
+            const auto rms = static_cast<unsigned>(std::sqrt(static_cast<float>(energy_total_) / energy_samples_));
+            energy_total_ = energy_samples_ = 0;
+            const std::span<const uint16_t, kFeatureChannels> frame(features.values, kFeatureChannels);
+            const auto now = esp_timer_get_time();
+            if (trial_model_) {
+                const bool matched = now < trial_deadline_us_ && trial_model_->Feed(frame, rms);
+                if (matched || now >= trial_deadline_us_) {
+                    trial_result_ = matched ? KoreanWakeTrialResult::Matched : KoreanWakeTrialResult::TimedOut;
+                    ESP_LOGI(kTag, "CUSTOM_TRIAL %s distance=%u", matched ? "matched" : "timeout",
+                             trial_model_->LastDistance());
+                    trial_model_.reset();
+                    trial_active_ = false;
+                    ResetLocked();
+                    return {};
+                }
+                continue;
+            }
+            const bool detected = custom_model_.Feed(frame, rms);
+            if (detected && now >= next_detection_us_) {
+                next_detection_us_ = now + kDetectionCooldownUs;
+                ESP_LOGI(kTag, "CUSTOM_MATCH distance=%u", custom_model_.LastDistance());
+                return custom_name_;
+            }
             continue;
         }
         const float scale = 25.6f * input_->params.scale;
@@ -142,34 +196,133 @@ bool KoreanWakeWord::Feed(std::span<const int16_t> pcm) {
         }
         slice_ = 0;
 
-        const auto start = esp_timer_get_time();
         if (interpreter_->Invoke() != kTfLiteOk) {
             ESP_LOGE(kTag, "Model inference failed");
             ready_ = false;
-            return false;
+            return {};
         }
         const auto now = esp_timer_get_time();
         const auto score = output_->data.uint8[0];
-        metrics_.max_inference_us = std::max(metrics_.max_inference_us, now - start);
-        metrics_.max_score = std::max(metrics_.max_score, score);
-        metrics_.last_score = score;
-        ++metrics_.inferences;
         if (warmup_ < kWarmupInferences) {
             ++warmup_;
             continue;
         }
         consecutive_ = score >= kScoreCutoff ? consecutive_ + 1 : 0;
         if (consecutive_ >= kConsecutiveScores && now >= next_detection_us_) {
-            ++metrics_.detections;
+            ESP_LOGI(kTag, "Korean wake word matched: %u/255", static_cast<unsigned>(score));
             next_detection_us_ = now + kDetectionCooldownUs;
             consecutive_ = 0;
-            return true;
+            return kWord;
         }
     }
-    return false;
+    return {};
 }
 
-void KoreanWakeWord::ClearWindowMetrics() {
-    metrics_.max_score = 0;
-    metrics_.max_inference_us = 0;
+std::string KoreanWakeWord::CurrentWord() const {
+    std::lock_guard lock(mutex_);
+    return custom_enabled_ ? custom_name_ : kWord;
+}
+
+bool KoreanWakeWord::StartTrial(std::span<const uint8_t> packet) {
+    if (!KoreanWakeTemplate::IsValidModel(packet)) {
+        return false;
+    }
+    auto trial = std::unique_ptr<KoreanWakeTemplate>(new (std::nothrow) KoreanWakeTemplate());
+    if (!trial) {
+        return false;
+    }
+    trial->SetModel(packet);
+    std::lock_guard lock(mutex_);
+    trial_model_ = std::move(trial);
+    trial_active_ = true;
+    trial_result_ = KoreanWakeTrialResult::Listening;
+    trial_deadline_us_ = esp_timer_get_time() + 8'000'000;
+    reset_on_feed_ = true;
+    ESP_LOGI(kTag, "CUSTOM_TRIAL listening");
+    return true;
+}
+
+KoreanWakeTrialResult KoreanWakeWord::GetTrialResult() const {
+    std::lock_guard lock(mutex_);
+    if (trial_result_ == KoreanWakeTrialResult::Listening && esp_timer_get_time() >= trial_deadline_us_) {
+        return KoreanWakeTrialResult::TimedOut;
+    }
+    return trial_result_;
+}
+
+void KoreanWakeWord::LoadCustom() {
+    nvs_handle_t nvs;
+    if (nvs_open(kWakeNamespace, NVS_READONLY, &nvs) != ESP_OK) {
+        return;
+    }
+    size_t size = 0;
+    auto result = nvs_get_blob(nvs, kKoreanKey, nullptr, &size);
+    const auto minimum = kRecordPrefix + KoreanWakeTemplate::kModelBytes;
+    if (result != ESP_OK || size <= minimum || size > minimum + KoreanWakeTemplate::kMaxNameBytes) {
+        nvs_close(nvs);
+        return;
+    }
+    std::vector<uint8_t> bytes(size);
+    result = nvs_get_blob(nvs, kKoreanKey, bytes.data(), &size);
+    nvs_close(nvs);
+    if (result != ESP_OK || bytes[0] != 1 || bytes[1] > 1) {
+        return;
+    }
+    const auto model = std::span<const uint8_t>(bytes).subspan(kRecordPrefix, KoreanWakeTemplate::kModelBytes);
+    const std::string_view name(reinterpret_cast<const char*>(bytes.data() + minimum), size - minimum);
+    if (KoreanWakeTemplate::IsValidName(name) && KoreanWakeTemplate::IsValidModel(model)) {
+        custom_model_.SetModel(model);
+        custom_name_ = name;
+        custom_enabled_ = bytes[1] != 0;
+        ESP_LOGI(kTag, "CUSTOM_MODEL_LOADED active=%d word=%s", custom_enabled_, custom_name_.c_str());
+    }
+}
+
+const char* KoreanWakeWord::Configure(std::string_view name, std::span<const uint8_t> packet, bool custom) {
+    std::lock_guard configure(config_mutex_);
+    std::vector<uint8_t> record{1, static_cast<uint8_t>(custom)};
+    std::string selected_name;
+    if (packet.empty()) {
+        std::lock_guard lock(mutex_);
+        if (custom_name_.empty()) {
+            return custom ? "没有已保存的韩语模型。" : nullptr;
+        }
+        if (custom_enabled_ == custom) {
+            return nullptr;
+        }
+        selected_name = custom_name_;
+        const auto model = custom_model_.Model();
+        record.insert(record.end(), model.begin(), model.end());
+    } else {
+        if (!KoreanWakeTemplate::IsValidName(name) || !KoreanWakeTemplate::IsValidModel(packet)) {
+            return "韩语模型或名称无效。";
+        }
+        selected_name = name;
+        record.insert(record.end(), packet.begin(), packet.end());
+    }
+    record.insert(record.end(), selected_name.begin(), selected_name.end());
+    nvs_handle_t nvs;
+    auto result = nvs_open(kWakeNamespace, NVS_READWRITE, &nvs);
+    if (result == ESP_OK) {
+        result = nvs_set_blob(nvs, kKoreanKey, record.data(), record.size());
+        if (result == ESP_OK) {
+            result = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+    if (result != ESP_OK) {
+        ESP_LOGW(kTag, "Could not save custom model: %s", esp_err_to_name(result));
+        return "无法保存韩语模型。";
+    }
+
+    std::lock_guard lock(mutex_);
+    custom_model_.SetModel(std::span<const uint8_t>(record).subspan(kRecordPrefix, KoreanWakeTemplate::kModelBytes));
+    custom_name_ = std::move(selected_name);
+    custom_enabled_ = custom;
+    trial_model_.reset();
+    trial_active_ = false;
+    trial_result_ = KoreanWakeTrialResult::None;
+    reset_on_feed_ = true;
+    ESP_LOGI(kTag, "CUSTOM_MODEL_SAVED active=%d word=%s", custom_enabled_, custom_name_.c_str());
+    return nullptr;
 }

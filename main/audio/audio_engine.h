@@ -5,7 +5,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <model_path.h>
@@ -14,6 +16,7 @@
 
 enum class WakeSetupAction { Status, Start, Listen, Save, Cancel, Default, Custom, SetLanguage };
 enum class WakeLanguageMode { Chinese, Korean, Bilingual };
+enum class KoreanWakeTrialResult { None, Listening, Matched, TimedOut };
 
 struct WakeSetupStatus {
     bool available = false;
@@ -25,6 +28,7 @@ struct WakeSetupStatus {
     std::array<int, 3> results{};  // 0 pending, 1 detected, -1 timed out
     std::string saved_word;
     std::string saved_pinyin;
+    std::string korean_word;
     const char* error = nullptr;
 };
 
@@ -55,6 +59,11 @@ public:
                                               const std::string&) {
         return {};
     }
+    virtual const char* ConfigureKoreanWake(std::string_view, std::span<const uint8_t>, bool) {
+        return "当前固件没有韩语模型。";
+    }
+    virtual bool StartKoreanWakeTrial(std::span<const uint8_t>) { return false; }
+    virtual KoreanWakeTrialResult GetKoreanWakeTrialResult() const { return KoreanWakeTrialResult::None; }
 
     virtual void EncodeWakeWordData() = 0;
     virtual bool GetWakeWordOpus(std::vector<uint8_t>& opus) = 0;

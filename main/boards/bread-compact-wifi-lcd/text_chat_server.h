@@ -15,6 +15,12 @@ public:
     bool Start(uint16_t port = 80);
     bool Stop();
     void PublishMessage(const char* role, const std::string& text, const char* event = nullptr);
+#ifdef CONFIG_ROBOT_CONTROL_BUTTONS
+    void HandleVolumeButton(int step);
+    void HandleSpeakerMuteButton();
+    void HandleMicMuteButton();
+    void HandleStopButton();
+#endif
 
 private:
     TextChatServer() = default;

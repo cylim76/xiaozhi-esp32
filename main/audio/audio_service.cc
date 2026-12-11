@@ -667,6 +667,19 @@ WakeSetupStatus AudioService::ConfigureWakeWord(WakeSetupAction action, uint32_t
     return audio_engine_->ConfigureWakeWord(action, trial, word, pinyin);
 }
 
+const char* AudioService::ConfigureKoreanWake(std::string_view name, std::span<const uint8_t> model, bool custom) {
+    return audio_engine_initialized_ ? audio_engine_->ConfigureKoreanWake(name, model, custom)
+                                     : "语音引擎还未就绪。";
+}
+
+bool AudioService::StartKoreanWakeTrial(std::span<const uint8_t> model) {
+    return audio_engine_initialized_ && audio_engine_->StartKoreanWakeTrial(model);
+}
+
+KoreanWakeTrialResult AudioService::GetKoreanWakeTrialResult() const {
+    return audio_engine_initialized_ ? audio_engine_->GetKoreanWakeTrialResult() : KoreanWakeTrialResult::None;
+}
+
 std::vector<std::string> AudioService::GetWakeWords() const {
     if (!audio_engine_initialized_) {
         return {};

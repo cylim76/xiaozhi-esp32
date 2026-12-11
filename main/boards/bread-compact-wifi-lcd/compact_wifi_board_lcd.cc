@@ -6,6 +6,9 @@
 #include "button.h"
 #include "config.h"
 #include "light_gateway_controller.h"
+#ifdef CONFIG_ROBOT_CONTROL_BUTTONS
+#include "text_chat_server.h"
+#endif
 #include "mcp_server.h"
 #include "led/single_led.h"
 
@@ -63,6 +66,13 @@ class CompactWifiBoardLCD : public WifiBoard {
 private:
  
     Button boot_button_;
+#ifdef CONFIG_ROBOT_CONTROL_BUTTONS
+    Button volume_down_{ROBOT_VOLUME_DOWN_GPIO, false, 900};
+    Button volume_up_{ROBOT_VOLUME_UP_GPIO};
+    Button stop_button_{ROBOT_STOP_GPIO};
+    Button mic_mute_button_{ROBOT_MIC_MUTE_GPIO};
+    bool volume_down_long_ = false;
+#endif
     LcdDisplay* display_;
 
     void InitializeSpi() {
@@ -123,6 +133,23 @@ private:
     }
 
     void InitializeButtons() {
+#ifdef CONFIG_ROBOT_CONTROL_BUTTONS
+        volume_down_.OnPressDown([this]() { volume_down_long_ = false; });
+        volume_down_.OnLongPress([this]() {
+            volume_down_long_ = true;
+            TextChatServer::GetInstance().HandleSpeakerMuteButton();
+        });
+        volume_down_.OnPressUp([this]() {
+            if (!volume_down_long_) {
+                TextChatServer::GetInstance().HandleVolumeButton(-5);
+            }
+        });
+        volume_up_.OnPressDown([]() { TextChatServer::GetInstance().HandleVolumeButton(5); });
+        stop_button_.OnClick([]() { TextChatServer::GetInstance().HandleStopButton(); });
+        mic_mute_button_.OnClick([]() { TextChatServer::GetInstance().HandleMicMuteButton(); });
+        ESP_LOGI(TAG, "Four control buttons enabled: volume-=%d volume+=%d stop=%d mic=%d",
+                 ROBOT_VOLUME_DOWN_GPIO, ROBOT_VOLUME_UP_GPIO, ROBOT_STOP_GPIO, ROBOT_MIC_MUTE_GPIO);
+#endif
         boot_button_.OnLongPress([this]() {
             Application::GetInstance().Schedule([this]() {
                 const auto code = LightGatewayController::GetInstance().OpenConfigAuthorization();

@@ -31,6 +31,12 @@ VARIANTS = {
         "zh-CN",
         "CONFIG_LANGUAGE_ZH_CN=y",
     ),
+    "bilingual-buttons": (
+        "config.zh-ko-wake-test.json",
+        BOARD + "-zh-ko-wake-buttons-test",
+        "zh-CN",
+        "CONFIG_LANGUAGE_ZH_CN=y",
+    ),
 }
 
 
@@ -64,6 +70,7 @@ def pack(variant):
     build_dir = ROOT / "build"
     enabled = "CONFIG_KOREAN_WEB_WAKE_TEST=y" in sdkconfig
     bilingual = "CONFIG_BILINGUAL_WAKE_WORD=y" in sdkconfig
+    buttons = "CONFIG_ROBOT_CONTROL_BUTTONS=y" in sdkconfig
     required = {
         language,
         "CONFIG_IDF_TARGET_ESP32S3=y",
@@ -72,7 +79,8 @@ def pack(variant):
         "CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y",
     }
     if (not required <= sdkconfig or enabled != (variant == "korean")
-            or bilingual != (variant == "bilingual")):
+            or bilingual != (variant in {"bilingual", "bilingual-buttons"})
+            or buttons != (variant == "bilingual-buttons")):
         raise ValueError(f"The current build configuration does not match {variant}.")
 
     args_filename = build_dir / "flasher_args.json"

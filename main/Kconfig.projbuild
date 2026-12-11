@@ -1002,6 +1002,13 @@ config BILINGUAL_WAKE_WORD
         Run the bundled Korean microWakeWord model (오픈클로) using the same
         microphone frames as the existing WakeNet and MultiNet detectors.
 
+config ROBOT_CONTROL_BUTTONS
+    bool "Four active-low robot control buttons"
+    depends on BOARD_TYPE_BREAD_COMPACT_WIFI_LCD && HTTPD_WS_SUPPORT
+    default n
+    help
+        Enable the external volume, stop, and microphone buttons in the four-button variant.
+
 config USE_MULTILINE_CHAT_MESSAGE
     bool "Use multiline chat message display (default mode only)"
     depends on USE_DEFAULT_MESSAGE_STYLE

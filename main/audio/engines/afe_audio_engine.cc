@@ -354,7 +354,7 @@ std::vector<std::string> AfeAudioEngine::GetWakeWords() const {
 #ifdef CONFIG_BILINGUAL_WAKE_WORD
     const auto language = EffectiveWakeLanguage();
     if (language == WakeLanguageMode::Korean) {
-        return {KoreanWakeWord::kWord};
+        return {korean_wake_word_->CurrentWord()};
     }
 #endif
     std::vector<std::string> words;
@@ -366,7 +366,7 @@ std::vector<std::string> AfeAudioEngine::GetWakeWords() const {
     }
 #ifdef CONFIG_BILINGUAL_WAKE_WORD
     if (language == WakeLanguageMode::Bilingual) {
-        words.emplace_back(KoreanWakeWord::kWord);
+        words.push_back(korean_wake_word_->CurrentWord());
     }
 #endif
     return words;
@@ -518,7 +518,8 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result, uint
         return;
     }
 #ifdef CONFIG_BILINGUAL_WAKE_WORD
-    if (EffectiveWakeLanguage() == WakeLanguageMode::Korean) {
+    if (EffectiveWakeLanguage() == WakeLanguageMode::Korean ||
+        (korean_wake_word_ && korean_wake_word_->TrialActive())) {
 #if CONFIG_SEND_WAKE_WORD_DATA
         wake_word_audio_cache_.Store(result->data, result->data_size / sizeof(int16_t));
 #endif
@@ -585,11 +586,31 @@ void AfeAudioEngine::FeedKoreanWakeWord(const int16_t* pcm, size_t samples, uint
     if (korean_reset_pending_.exchange(false)) {
         korean_wake_word_->Reset();
     }
-    if (korean_wake_word_->Feed({pcm, samples}) && generation == control_generation_.load()) {
-        ESP_LOGI(TAG, "Korean wake word matched: %u/255",
-                 static_cast<unsigned>(korean_wake_word_->GetMetrics().last_score));
-        NotifyWakeWordDetected(KoreanWakeWord::kWord);
+    const auto detected = korean_wake_word_->Feed({pcm, samples});
+    if (!detected.empty() && generation == control_generation_.load()) {
+        NotifyWakeWordDetected(detected);
     }
+}
+
+const char* AfeAudioEngine::ConfigureKoreanWake(std::string_view name, std::span<const uint8_t> model, bool custom) {
+    if (!korean_wake_word_ || !korean_wake_word_->Ready()) {
+        return "韩语模型还未就绪。";
+    }
+    const char* error = korean_wake_word_->Configure(name, model, custom);
+    if (error == nullptr) {
+        InvalidateWakeAudio();
+    }
+    return error;
+}
+
+bool AfeAudioEngine::StartKoreanWakeTrial(std::span<const uint8_t> model) {
+    std::lock_guard lock(wake_setup_mutex_);
+    return EffectiveWakeLanguage() != WakeLanguageMode::Chinese && wake_setup_.trial == 0 &&
+           IsWakeWordDetectionEnabled() && korean_wake_word_->StartTrial(model);
+}
+
+KoreanWakeTrialResult AfeAudioEngine::GetKoreanWakeTrialResult() const {
+    return korean_wake_word_ ? korean_wake_word_->GetTrialResult() : KoreanWakeTrialResult::None;
 }
 #endif
 
@@ -726,6 +747,9 @@ WakeSetupStatus AfeAudioEngine::ConfigureWakeWord(WakeSetupAction action, uint32
 #endif
     if (action == WakeSetupAction::SetLanguage) {
 #ifdef CONFIG_BILINGUAL_WAKE_WORD
+        if (korean_wake_word_ && korean_wake_word_->GetTrialResult() == KoreanWakeTrialResult::Listening) {
+            error = "请等韩语试说结束后再切换唤醒模式。";
+        }
         auto language = WakeLanguageMode::Chinese;
         if (word == "korean") {
             language = WakeLanguageMode::Korean;
@@ -833,6 +857,9 @@ WakeSetupStatus AfeAudioEngine::ConfigureWakeWord(WakeSetupAction action, uint32
 #ifdef CONFIG_BILINGUAL_WAKE_WORD
     status.korean_available = korean_wake_word_ && korean_wake_word_->Ready();
     status.language_mode = EffectiveWakeLanguage();
+    if (status.korean_available) {
+        status.korean_word = korean_wake_word_->CurrentWord();
+    }
 #endif
     status.custom_enabled = custom_enabled_;
     status.saved_word = saved_word_;

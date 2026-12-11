@@ -1,15 +1,20 @@
 #include "text_chat_server.h"
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+#include "korean_wake_setup.h"
+#endif
 
 #include "application.h"
 #include "audio/wake_word_settings.h"
 #include "audio_codec.h"
 #include "board.h"
+#include "display/display.h"
 #include "light_gateway_controller.h"
 
 #include <esp_log.h>
 #include <cJSON.h>
 #include <wifi_manager.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
@@ -53,12 +58,14 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     </div>
     <div id="customWakeSettings" hidden>
       <div id="wakeLanguageSettings" hidden>
-        <label>离线唤醒模式<select id="wakeLanguage"><option value="chinese">中文</option><option value="korean">韩语</option><option value="bilingual">中韩同时</option></select></label>
-        <button id="saveWakeLanguage" type="button">应用唤醒模式</button>
-        <p class="hint">板载韩语默认词为 오픈클로。</p>
+        <div class="gateway-actions">
+          <label class="check"><input id="enableChineseWake" type="checkbox" checked>中文唤醒</label>
+          <label class="check"><input id="enableKoreanWake" type="checkbox">韩语唤醒</label>
+          <button id="saveWakeLanguage" type="button" disabled>保存</button>
+        </div>
       </div>
       <div id="chineseWakeSettings">
-        <label>中文唤醒词<select id="wakeSetupMode"><option value="default">默认 · 你好小智 / Hi ESP</option><option value="custom">自定义中文</option></select></label>
+        <div class="gateway-actions"><label>中文<select id="wakeSetupMode"><option value="default">默认</option><option value="custom">自定义</option></select></label><span id="currentChineseWake"></span></div>
         <button id="useDefaultWake" type="button">使用默认唤醒词</button>
         <div id="customWakeForm" hidden>
         <button id="useSavedWake" type="button" hidden>使用已保存的自定义词</button>
@@ -75,6 +82,28 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
           </div>
         </div>
       </div>
+      </div>
+      <div id="koreanWakeSettings" hidden>
+        <div class="gateway-actions"><label>韩语<select id="koreanWakeMode"><option value="default">默认</option><option value="custom">自定义</option></select></label><span id="currentKoreanWake">오픈클로</span></div>
+        <button id="useDefaultKorean" type="button" hidden>使用默认词</button>
+        <div id="customKoreanForm" class="gateway-grid" hidden>
+          <label>韩语唤醒词<input id="koreanWakePhrase" maxlength="9" placeholder="보리" lang="ko" autocomplete="off"></label>
+          <div class="gateway-actions">
+            <button id="generateKoreanWake" type="button">生成模型</button>
+            <button id="tryKoreanWake" type="button" hidden>试说</button>
+            <button id="saveKoreanWake" type="button" hidden>保存使用</button>
+          </div>
+          <details id="koreanPairPanel"><summary id="koreanPairState">模型服务 · 未配对</summary>
+            <label>服务地址<input id="koreanApiUrl" maxlength="169" placeholder="https://"></label>
+            <label>配对码<input id="koreanPairCode" type="password" inputmode="numeric" maxlength="8" autocomplete="off"></label>
+            <button id="pairKoreanWake" type="button">配对</button>
+          </details>
+          <details><summary>导入测试模型</summary>
+            <label>模型文件<input id="koreanModelFile" type="file" accept=".kwt"></label>
+            <button id="importKoreanWake" type="button">导入</button>
+          </details>
+          <div id="koreanWakeResult" role="status" aria-live="polite"></div>
+        </div>
       </div>
     </div>
     <div id="wakeWordResult" class="gateway-result" role="status">正在读取唤醒词设置…</div>
@@ -224,7 +253,8 @@ settingsToggle.onclick = () => {
     }
 };
 const wakeMode = document.querySelector('#wakeSetupMode');
-const wakeLanguage = document.querySelector('#wakeLanguage');
+const chineseWakeToggle = document.querySelector('#enableChineseWake');
+const koreanWakeToggle = document.querySelector('#enableKoreanWake');
 const saveWakeLanguage = document.querySelector('#saveWakeLanguage');
 const wakeInput = document.querySelector('#customWakeWord');
 const wakePinyin = document.querySelector('#customWakePinyin');
@@ -236,6 +266,8 @@ const attempts = Array.from(document.querySelectorAll('#wakeAttempts li'));
 let ownedTrial = 0;
 let wakePolling = 0;
 let appliedWakeLanguage = 'chinese';
+let languageDirty = false;
+let languageLocked = false;
 function sendWakeSetup(action, fields = {}) {
     if (ws && ws.readyState === 1) {
         ws.send(JSON.stringify({type:'wake_setup', action, trial:ownedTrial, ...fields}));
@@ -249,9 +281,22 @@ function stopWakePolling() {
 }
 function setWakeMode() {
     const custom = wakeMode.value === 'custom';
-    document.querySelector('#chineseWakeSettings').hidden = appliedWakeLanguage === 'korean';
+    document.querySelector('#chineseWakeSettings').hidden = !chineseWakeToggle.checked;
+    document.querySelector('#koreanWakeSettings').hidden = !koreanWakeToggle.checked ||
+        document.querySelector('#wakeLanguageSettings').hidden;
     wakeForm.hidden = !custom;
     document.querySelector('#useDefaultWake').hidden = custom;
+}
+function selectedLanguage() {
+    if (chineseWakeToggle.checked && koreanWakeToggle.checked) return 'bilingual';
+    if (chineseWakeToggle.checked) return 'chinese';
+    return koreanWakeToggle.checked ? 'korean' : '';
+}
+function updateLanguageForm() {
+    const mode = selectedLanguage();
+    saveWakeLanguage.disabled = languageLocked || !mode || mode === appliedWakeLanguage;
+    if (!mode) wakeWordResult.textContent = '请至少选一种唤醒语言。';
+    setWakeMode();
 }
 function showWakeSetup(message) {
     document.querySelector('#customWakeSettings').hidden = !message.available;
@@ -262,8 +307,24 @@ function showWakeSetup(message) {
     }
     document.querySelector('#wakeLanguageSettings').hidden = !message.korean_available;
     appliedWakeLanguage = message.language_mode || 'chinese';
-    wakeLanguage.value = appliedWakeLanguage;
-    wakeLanguage.disabled = saveWakeLanguage.disabled = Boolean(message.trial);
+    languageLocked = Boolean(message.trial);
+    if (!languageDirty || message.action === 'language') {
+        chineseWakeToggle.checked = appliedWakeLanguage !== 'korean';
+        koreanWakeToggle.checked = appliedWakeLanguage !== 'chinese';
+        languageDirty = false;
+    }
+    chineseWakeToggle.disabled = languageLocked;
+    koreanWakeToggle.disabled = languageLocked || !message.korean_available;
+    const koreanWord = message.korean_word || '오픈클로';
+    document.querySelector('#currentKoreanWake').textContent = koreanWord;
+    document.querySelector('#currentChineseWake').textContent = message.custom_enabled && message.saved_word ?
+        message.saved_word : '你好小智 / Hi ESP';
+    if (!koreanWakeMode.dataset.initialized) {
+        koreanWakeMode.value = koreanWord === '오픈클로' ? 'default' : 'custom';
+        koreanWakeMode.dataset.initialized = 'true';
+        refreshKoreanForm();
+    }
+    document.querySelector('#useDefaultKorean').hidden = koreanWord === '오픈클로' || koreanWakeMode.value !== 'default';
     if (message.action === 'start' && message.trial && !message.error) {
         ownedTrial = message.trial;
         stopWakePolling();
@@ -282,7 +343,7 @@ function showWakeSetup(message) {
         wakeInput.value = message.saved_word;
         wakePinyin.value = message.saved_pinyin;
     }
-    setWakeMode();
+    updateLanguageForm();
     wakeTrial.hidden = !ownedTrial;
     document.querySelector('#useSavedWake').hidden = !message.saved_word || message.custom_enabled || Boolean(ownedTrial);
     wakeInput.readOnly = wakePinyin.readOnly = Boolean(ownedTrial);
@@ -298,7 +359,7 @@ function showWakeSetup(message) {
         listenWake.textContent = next < 0 ? '试说完成' : '试说第 ' + (next + 1) + ' 次';
         saveWake.disabled = next >= 0 || !results.includes(1);
     }
-    if (message.error || message.action !== 'status' || !ownedTrial) {
+    if (selectedLanguage() && (message.error || message.action !== 'status' || !ownedTrial)) {
         const words = Array.isArray(message.active_words) ? message.active_words : [];
         wakeWordResult.textContent = message.error ||
             (words.length ? '当前唤醒词：' + words.join(' / ') : '没有可用的唤醒词');
@@ -308,7 +369,97 @@ wakeMode.onchange = () => {
     if (wakeMode.value === 'default' && ownedTrial) sendWakeSetup('cancel');
     setWakeMode();
 };
-saveWakeLanguage.onclick = () => sendWakeSetup('language', {word: wakeLanguage.value});
+chineseWakeToggle.onchange = koreanWakeToggle.onchange = () => {
+    languageDirty = selectedLanguage() !== appliedWakeLanguage;
+    updateLanguageForm();
+    if (!languageDirty) sendWakeSetup('status');
+};
+saveWakeLanguage.onclick = () => {
+    const language = selectedLanguage();
+    if (language) sendWakeSetup('language', {word: language});
+};
+const koreanWakeMode = document.querySelector('#koreanWakeMode');
+const koreanPhrase = document.querySelector('#koreanWakePhrase');
+const koreanResult = document.querySelector('#koreanWakeResult');
+const koreanPanel = document.querySelector('#koreanPairPanel');
+const koreanPairCode = document.querySelector('#koreanPairCode');
+const koreanApiUrl = document.querySelector('#koreanApiUrl');
+const koreanForm = document.querySelector('#customKoreanForm');
+const generateKorean = document.querySelector('#generateKoreanWake');
+const tryKorean = document.querySelector('#tryKoreanWake');
+const saveKorean = document.querySelector('#saveKoreanWake');
+const pairKorean = document.querySelector('#pairKoreanWake');
+const importKorean = document.querySelector('#importKoreanWake');
+const defaultKorean = document.querySelector('#useDefaultKorean');
+let koreanPoll = 0;
+let koreanPaired = false;
+async function koreanWakeApi(action, fields = {}) {
+    clearTimeout(koreanPoll);
+    if (action) {
+        generateKorean.disabled = pairKorean.disabled = importKorean.disabled = true;
+    }
+    try {
+        const response = await fetch('/api/wake/korean', action ? {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', 'X-Xiaozhi-Wake': '1'},
+            body: JSON.stringify({action, ...fields})
+        } : {cache: 'no-store'});
+        const state = await response.json();
+        if (!response.ok) throw new Error(state.error || '操作失败');
+        koreanPaired = state.paired;
+        document.querySelector('#koreanPairState').textContent = koreanPaired ? '模型服务 · 已配对' : '模型服务 · 未配对';
+        if (!koreanApiUrl.value) koreanApiUrl.value = state.url || '';
+        const busy = ['busy', 'listening'].includes(state.state);
+        generateKorean.disabled = pairKorean.disabled = importKorean.disabled = busy;
+        tryKorean.hidden = !['ready', 'timeout', 'matched'].includes(state.state);
+        saveKorean.hidden = state.state !== 'matched';
+        const phrase = state.phrase && ['ready', 'listening', 'timeout', 'matched'].includes(state.state) ? '「' + state.phrase + '」 ' : '';
+        koreanResult.textContent = phrase + state.message;
+        if (busy) koreanPoll = setTimeout(() => koreanWakeApi(), 650);
+        if (action === 'save' || action === 'default') sendWakeSetup('status');
+        if (koreanPaired && state.state === 'idle') koreanPanel.open = false;
+    } catch (error) {
+        koreanResult.textContent = error.message;
+        generateKorean.disabled = pairKorean.disabled = importKorean.disabled = false;
+    }
+}
+function refreshKoreanForm() {
+    const custom = koreanWakeMode.value === 'custom';
+    koreanForm.hidden = !custom;
+    defaultKorean.hidden = custom || document.querySelector('#currentKoreanWake').textContent === '오픈클로';
+    if (custom) koreanWakeApi();
+}
+koreanWakeMode.onchange = refreshKoreanForm;
+const exactKoreanPhrase = () => koreanPhrase.value.trim().normalize('NFC');
+pairKorean.onclick = () => {
+    const code = koreanPairCode.value.trim();
+    koreanPairCode.value = '';
+    koreanWakeApi('pair', {url: koreanApiUrl.value.trim(), code});
+};
+generateKorean.onclick = () => {
+    if (!koreanPaired) {
+        koreanPanel.open = true;
+        koreanResult.textContent = '请先配对模型服务。';
+        return;
+    }
+    koreanWakeApi('generate', {phrase: exactKoreanPhrase()});
+};
+tryKorean.onclick = () => koreanWakeApi('listen');
+saveKorean.onclick = () => koreanWakeApi('save');
+defaultKorean.onclick = () => koreanWakeApi('default');
+importKorean.onclick = async () => {
+    const file = document.querySelector('#koreanModelFile').files[0];
+    if (!file || file.size !== 2888) {
+        koreanResult.textContent = '请选择 2888 字节的韩语测试模型文件。';
+        return;
+    }
+    try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        await koreanWakeApi('import', {phrase: exactKoreanPhrase(), model: btoa(String.fromCharCode(...bytes))});
+    } catch (error) {
+        koreanResult.textContent = error.message;
+    }
+};
 wakeInput.oninput = () => {
     const value = wakeInput.value.trim();
     if (window.pinyinPro && /^[\u4e00-\u9fff]{2,8}$/.test(value)) {
@@ -513,6 +664,7 @@ esp_err_t TextChatServer::WebSocketHandler(httpd_req_t* req) {
         }
         cJSON_AddStringToObject(reply, "saved_word", status.saved_word.c_str());
         cJSON_AddStringToObject(reply, "saved_pinyin", status.saved_pinyin.c_str());
+        cJSON_AddStringToObject(reply, "korean_word", status.korean_word.c_str());
         cJSON_AddNumberToObject(reply, "trial", status.trial);
         cJSON_AddItemToObject(reply, "results",
                               cJSON_CreateIntArray(status.results.data(), status.results.size()));
@@ -717,6 +869,7 @@ bool TextChatServer::Start(uint16_t port) {
     config.ctrl_port = 32771;
     config.max_open_sockets = kMaxSocketCount;
     config.stack_size = 6144;
+    config.max_uri_handlers = 10;
 
     if (httpd_start(&server, &config) != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start text chat server");
@@ -765,7 +918,11 @@ bool TextChatServer::Start(uint16_t port) {
         httpd_register_uri_handler(server, &websocket_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &gateway_config_get_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &gateway_config_post_uri) != ESP_OK ||
-        httpd_register_uri_handler(server, &gateway_status_uri) != ESP_OK) {
+        httpd_register_uri_handler(server, &gateway_status_uri) != ESP_OK
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+        || !RegisterKoreanWakeSetup(server)
+#endif
+    ) {
         httpd_stop(server);
         ESP_LOGE(TAG, "Failed to register text chat handlers");
         return false;
@@ -900,6 +1057,12 @@ void TextChatServer::SetMuted(bool muted) {
         codec->SetOutputVolume(restored_volume);
     }
 
+    if ((current_volume == 0) != (codec->output_volume() == 0)) {
+        if (auto* display = Board::GetInstance().GetDisplay()) {
+            display->UpdateStatusBar();
+            display->ShowNotification(muted ? "喇叭已静音" : "喇叭已恢复", 1500);
+        }
+    }
     PublishAudioState();
 }
 
@@ -915,13 +1078,55 @@ void TextChatServer::SetVolume(int volume) {
     if (safe_volume > 0) {
         unmuted_volume_ = safe_volume;
     }
+    if (auto* display = Board::GetInstance().GetDisplay()) {
+        display->UpdateStatusBar();
+        if (safe_volume == 0) {
+            display->ShowNotification("喇叭已静音", 1500);
+        } else {
+            display->ShowNotification("音量 " + std::to_string(safe_volume) + "%", 1500);
+        }
+    }
     PublishAudioState();
 }
 
 void TextChatServer::SetMicrophoneStandby(bool standby) {
     Application::GetInstance().SetMicrophoneStandby(standby);
+    if (auto* display = Board::GetInstance().GetDisplay()) {
+        display->UpdateStatusBar();
+        display->ShowNotification(standby ? "话筒已静音" : "话筒已恢复", 1500);
+    }
     PublishMicrophoneState();
 }
+
+#ifdef CONFIG_ROBOT_CONTROL_BUTTONS
+void TextChatServer::HandleVolumeButton(int step) {
+    Application::GetInstance().Schedule([this, step]() {
+        auto* codec = Board::GetInstance().GetAudioCodec();
+        if (!codec) {
+            PublishAudioState("当前硬件没有可用的音频输出");
+            return;
+        }
+        const int current = codec->output_volume();
+        const int audible = current > 0 ? current : unmuted_volume_;
+        // A short press is always audible, including volume-down from mute.
+        SetVolume(std::clamp(audible + step, 1, 100));
+    });
+}
+
+void TextChatServer::HandleSpeakerMuteButton() {
+    Application::GetInstance().Schedule([this]() { SetMuted(true); });
+}
+
+void TextChatServer::HandleMicMuteButton() {
+    Application::GetInstance().Schedule([this]() {
+        SetMicrophoneStandby(!Application::GetInstance().IsMicrophoneStandby());
+    });
+}
+
+void TextChatServer::HandleStopButton() {
+    StopCurrentAndReturnToIdle();
+}
+#endif
 
 void TextChatServer::StopCurrentAndReturnToIdle() {
     if (stop_in_progress_.exchange(true)) {
@@ -949,6 +1154,10 @@ void TextChatServer::FinishStopCurrent() {
     stop_in_progress_.store(false);
     PublishMicrophoneState();
     if (app.GetDeviceState() == kDeviceStateIdle && !app.IsMicrophoneStandby()) {
+        if (auto* display = Board::GetInstance().GetDisplay()) {
+            display->UpdateStatusBar();
+            display->ShowNotification("已恢复待唤醒", 1500);
+        }
         PublishStopState("当前任务已结束，机器人已恢复待命，可以使用唤醒词叫醒。");
     } else {
         PublishStopState("当前任务已结束；机器人仍在启动或切换状态，请稍后再试。");

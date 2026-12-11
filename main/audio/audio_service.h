@@ -125,6 +125,9 @@ public:
     std::vector<std::string> GetWakeWords() const;
     WakeSetupStatus ConfigureWakeWord(WakeSetupAction action, uint32_t trial,
                                       const std::string& word, const std::string& pinyin);
+    const char* ConfigureKoreanWake(std::string_view name, std::span<const uint8_t> model, bool custom);
+    bool StartKoreanWakeTrial(std::span<const uint8_t> model);
+    KoreanWakeTrialResult GetKoreanWakeTrialResult() const;
     bool IsVoiceDetected() const { return voice_detected_; }
     bool IsIdle();
     bool IsPlaybackIdle();

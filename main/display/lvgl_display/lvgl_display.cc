@@ -197,20 +197,22 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
     auto& board = Board::GetInstance();
     auto codec = board.GetAudioCodec();
 
-    // Update mute icon
+    // Refresh the speaker and microphone indicators from the live device state.
     {
         DisplayLockGuard lock(this);
         if (mute_label_ == nullptr) {
             return;
         }
 
-        // Update icon if mute state changes
-        if (codec->output_volume() == 0 && !muted_) {
-            muted_ = true;
-            lv_label_set_text(mute_label_, MATERIAL_SYMBOLS_VOLUME_OFF);
-        } else if (codec->output_volume() > 0 && muted_) {
-            muted_ = false;
-            lv_label_set_text(mute_label_, "");
+        const bool muted = codec && codec->output_volume() == 0;
+        const bool mic_muted = app.IsMicrophoneStandby();
+        if (muted != muted_ || mic_muted != mic_muted_) {
+            muted_ = muted;
+            mic_muted_ = mic_muted;
+            const char* icons = muted ? (mic_muted ? MATERIAL_SYMBOLS_VOLUME_OFF " " MATERIAL_SYMBOLS_MIC_OFF
+                                                  : MATERIAL_SYMBOLS_VOLUME_OFF)
+                                      : (mic_muted ? MATERIAL_SYMBOLS_MIC_OFF : "");
+            lv_label_set_text(mute_label_, icons);
         }
     }
 

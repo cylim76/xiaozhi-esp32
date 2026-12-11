@@ -49,6 +49,11 @@ public:
     bool UsesWebWakeProfiles() const override { return web_custom_available_; }
     WakeSetupStatus ConfigureWakeWord(WakeSetupAction action, uint32_t trial,
                                       const std::string& word, const std::string& pinyin) override;
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+    const char* ConfigureKoreanWake(std::string_view name, std::span<const uint8_t> model, bool custom) override;
+    bool StartKoreanWakeTrial(std::span<const uint8_t> model) override;
+    KoreanWakeTrialResult GetKoreanWakeTrialResult() const override;
+#endif
     void EncodeWakeWordData() override;
     bool GetWakeWordOpus(std::vector<uint8_t>& opus) override;
     const std::string& GetLastDetectedWakeWord() const override { return last_detected_wake_word_; }
