@@ -25,6 +25,7 @@
     #status { padding: 12px; border-radius: 9px; background: #edf4f3; }
     #status[data-error="true"] { color: #831f25; background: #faecec; }
     .reading { margin: 6px 0; overflow-wrap: anywhere; }
+    #trial-history { margin: 0; padding-inline-start: 22px; font-size: 14px; overflow-wrap: anywhere; }
   </style>
 </head>
 <body>
@@ -38,9 +39,11 @@
     <p>테스트 호출어 <output id="draft" for="name"></output></p>
     <div class="actions">
       <button type="button" class="secondary" id="trial">말해 보기</button>
+      <button type="button" class="secondary" id="pronunciation">발음 듣기</button>
       <button type="button" id="save" disabled>저장</button>
     </div>
     <p class="note" id="trial-result">세 번 말해 보고, 한 번 이상 인식되면 저장할 수 있습니다.</p>
+    <ol id="trial-history"></ol>
   </section>
   <section>
     <h2>음성 테스트</h2>
@@ -66,6 +69,13 @@
   const validName = (name) => /^[가-힣]{1,8}$/u.test(name);
   const phrase = (name) => '안녕 ' + name;
   const compact = (text) => text.normalize('NFKC').replace(/[\p{P}\p{Z}\s]/gu, '');
+  const matchesWakeWord = (text, name) => {
+    const expected = compact(phrase(name));
+    const heard = compact(text);
+    const finalSyllable = name.charCodeAt(name.length - 1);
+    const suffix = (finalSyllable - 0xAC00) % 28 === 0 ? '야' : '아';
+    return heard === expected || heard === expected + suffix;
+  };
 
   let savedName = defaultName;
   try {
@@ -95,21 +105,29 @@
     field('draft').textContent = valid ? phrase(candidate) : '—';
     field('active').textContent = phrase(savedName);
     field('name').disabled = mode !== 'idle';
-    const allTrialsMissed = trials.length === 3 && !trials.includes(true);
-    field('trial').disabled = !usable || !valid || mode !== 'idle' ||
-      (trials.length === 3 && !allTrialsMissed);
-    field('trial').textContent = allTrialsMissed ? '다시 말해 보기' : '말해 보기';
-    field('save').disabled = !valid || mode !== 'idle' || trials.length !== 3 || !trials.includes(true);
+    const passed = trials.filter((trial) => trial.match).length;
+    const allTrialsMissed = trials.length === 3 && !passed;
+    field('trial').disabled = !usable || !valid || mode !== 'idle';
+    field('trial').textContent = trials.length === 3 ? '다시 말해 보기' : '말해 보기';
+    field('pronunciation').disabled = !synthesis || !valid || mode !== 'idle';
+    field('save').disabled = !valid || mode !== 'idle' || trials.length !== 3 || !passed;
     field('start').disabled = !usable || mode !== 'idle';
     field('speaker').disabled = !synthesis || mode !== 'idle';
     field('stop').disabled = mode === 'idle';
+    field('trial-history').replaceChildren(...trials.map((trial) => {
+      const entry = document.createElement('li');
+      entry.textContent = trial.candidates.length
+        ? (trial.match ? '일치 · ' : '불일치 · ') + trial.candidates.join(' / ')
+        : trial.reason;
+      return entry;
+    }));
     if (!trials.length) {
       field('trial-result').textContent = '세 번 말해 보고, 한 번 이상 인식되면 저장할 수 있습니다.';
       return;
     }
-    const matches = trials.filter(Boolean).length;
-    field('trial-result').textContent = `${trials.length}/3회 완료, ${matches}회 인식` +
-      (allTrialsMissed ? ' · 다시 시도하거나 다른 이름을 입력하세요.' : '');
+    field('trial-result').textContent = `${trials.length}/3회 완료, ${passed}회 인식` +
+      (allTrialsMissed ? ' · 다시 시도하거나 다른 이름을 입력하세요.'
+        : trials.length === 3 && passed === 1 ? ' · 한 번만 인식되었습니다. 다시 테스트할 수 있습니다.' : '');
   }
 
   function stop(message = '대기 중', error = false) {
@@ -133,14 +151,25 @@
     'language-not-supported': '이 브라우저의 음성 인식 서비스가 한국어를 지원하지 않습니다.'
   };
 
-  function listen(onResult, onSilence) {
+  function listen(prompt, onResult, onSilence) {
     const instance = new SpeechRecognition();
     instance.lang = 'ko-KR';
     instance.interimResults = false;
+    instance.maxAlternatives = 5;
     currentRecognition = instance;
-    let outcome = '';
+    let candidates = [];
+    let soundDetected = false;
+    status('마이크 준비 중… 잠시 기다려 주세요.');
+    instance.onaudiostart = () => {
+      if (currentRecognition === instance) status(prompt);
+    };
+    instance.onsoundstart = () => {
+      if (currentRecognition === instance) soundDetected = true;
+    };
     instance.onresult = (event) => {
-      if (currentRecognition === instance) outcome = event.results[event.resultIndex][0].transcript;
+      if (currentRecognition !== instance) return;
+      candidates = Array.from(event.results[event.resultIndex], (result) => result.transcript.trim())
+        .filter(Boolean);
     };
     instance.onerror = ({error}) => {
       if (currentRecognition !== instance || error === 'no-speech') return;
@@ -149,11 +178,11 @@
     instance.onend = () => {
       if (currentRecognition !== instance) return;
       currentRecognition = null;
-      if (outcome) {
-        field('recognized').textContent = outcome;
-        onResult(outcome);
+      if (candidates.length) {
+        field('recognized').textContent = candidates[0];
+        onResult(candidates);
       } else {
-        onSilence();
+        onSilence(soundDetected ? '소리는 들렸지만 문장으로 인식하지 못했습니다.' : '마이크에서 말소리를 감지하지 못했습니다.');
       }
     };
     try {
@@ -205,8 +234,7 @@
 
   function listenForQuestion() {
     mode = 'question';
-    status('질문을 말씀해 주세요.');
-    listen((question) => {
+    listen('질문을 말씀해 주세요.', ([question]) => {
       status('테스트 응답을 재생하고 있습니다.');
       speak(answer(question), waitForWakeWord);
     }, waitForWakeWord);
@@ -214,14 +242,15 @@
 
   function waitForWakeWord() {
     mode = 'wake';
-    status('호출어를 기다리는 중 · ' + phrase(savedName));
     render();
     const repeat = () => { restartTimer = setTimeout(waitForWakeWord, 350); };
-    listen((text) => {
-      if (compact(text) !== compact(phrase(savedName))) {
+    listen('호출어를 기다리는 중 · ' + phrase(savedName), (candidates) => {
+      const match = candidates.find((text) => matchesWakeWord(text, savedName));
+      if (!match) {
         repeat();
         return;
       }
+      field('recognized').textContent = match;
       status('호출어를 인식했습니다.');
       speak('네, 말씀하세요.', listenForQuestion);
     }, repeat);
@@ -233,16 +262,19 @@
   };
   field('trial').onclick = () => {
     if (trials.length === 3) trials = [];
-    const expected = phrase(field('name').value.trim());
+    const candidateName = field('name').value.trim();
     mode = 'trial';
     render();
-    status('말해 주세요 · ' + expected);
-    const finishTrial = (result) => {
-      const matched = compact(result) === compact(expected);
-      trials.push(matched);
-      stop(matched ? '호출어를 인식했습니다.' : '호출어가 일치하지 않았습니다.', !matched);
+    field('recognized').textContent = '—';
+    const finishTrial = (candidates, reason) => {
+      const match = candidates.find((text) => matchesWakeWord(text, candidateName));
+      trials.push({match, candidates, reason});
+      if (match) field('recognized').textContent = match;
+      stop(match ? '호출어를 인식했습니다.' : reason, !match);
     };
-    listen(finishTrial, () => finishTrial(''));
+    listen('말해 주세요 · ' + phrase(candidateName),
+      (candidates) => finishTrial(candidates, '인식된 문장이 호출어와 일치하지 않습니다.'),
+      (reason) => finishTrial([], reason));
   };
   field('save').onclick = () => {
     savedName = field('name').value.trim();
@@ -257,6 +289,13 @@
   };
   field('start').onclick = waitForWakeWord;
   field('stop').onclick = () => stop();
+  field('pronunciation').onclick = () => {
+    const example = phrase(field('name').value.trim());
+    mode = 'playback';
+    render();
+    status('호출어 발음을 재생하고 있습니다.');
+    speak(example, () => stop('재생이 끝났습니다. 이제 말해 보세요.'));
+  };
   field('speaker').onclick = () => {
     mode = 'playback';
     render();
