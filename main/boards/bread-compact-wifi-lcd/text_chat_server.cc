@@ -284,8 +284,9 @@ function showWakeSetup(message) {
         saveWake.disabled = next >= 0 || !results.includes(1);
     }
     if (message.error || message.action !== 'status' || !ownedTrial) {
-        wakeWordResult.textContent = message.error || (message.custom_enabled ?
-            '当前唤醒词：' + message.saved_word : '当前使用默认唤醒词：你好小智 / Hi ESP');
+        const words = Array.isArray(message.active_words) ? message.active_words : [];
+        wakeWordResult.textContent = message.error ||
+            (words.length ? '当前唤醒词：' + words.join(' / ') : '没有可用的唤醒词');
     }
 }
 wakeMode.onchange = () => {
@@ -478,6 +479,16 @@ esp_err_t TextChatServer::WebSocketHandler(httpd_req_t* req) {
         cJSON_AddBoolToObject(reply, "available", status.available);
         cJSON_AddBoolToObject(reply, "custom_enabled", status.custom_enabled);
         cJSON_AddBoolToObject(reply, "listening", status.listening);
+        auto* active_words = cJSON_AddArrayToObject(reply, "active_words");
+        if (active_words != nullptr) {
+            for (const auto& active_word : audio.GetWakeWords()) {
+                if (auto* item = cJSON_CreateString(active_word.c_str()); item != nullptr) {
+                    if (!cJSON_AddItemToArray(active_words, item)) {
+                        cJSON_Delete(item);
+                    }
+                }
+            }
+        }
         cJSON_AddStringToObject(reply, "saved_word", status.saved_word.c_str());
         cJSON_AddStringToObject(reply, "saved_pinyin", status.saved_pinyin.c_str());
         cJSON_AddNumberToObject(reply, "trial", status.trial);

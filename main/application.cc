@@ -954,6 +954,25 @@ void Application::ContinueTextInput(std::string text) {
     }
 
     SetListeningMode(kListeningModeManualStop);
+#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+    const auto wake_words = audio_service_.GetWakeWords();
+    if (!wake_words.empty()) {
+        text += "\n\n[Web chat instruction: If the user asks who you are, what your name is, or "
+                "asks you to introduce yourself, give your usual answer and then explain in the "
+                "user's language that they can say any of these exact phrases to wake you: ";
+        for (size_t i = 0; i < wake_words.size(); ++i) {
+            if (i != 0) {
+                text += " / ";
+            }
+            text += wake_words[i];
+        }
+        if (IsMicrophoneStandby()) {
+            text += ". Explain that the user must resume the microphone before using the phrases";
+        }
+        text += ". Tell the user they can change the Chinese wake word in the web Settings, "
+                "under Wake word. For other questions, answer normally without the wake-word hint.]";
+    }
+#endif
     if (!protocol_->SendTextInput(text)) {
         text_input_active_ = false;
         SetDeviceState(kDeviceStateIdle);
@@ -1081,6 +1100,15 @@ void Application::HandleStopListeningEvent() {
 }
 
 void Application::HandleWakeWordDetectedEvent() {
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+    if (GetDeviceState() == kDeviceStateWifiConfiguring) {
+        if (!IsMicrophoneStandby()) {
+            ESP_LOGI(TAG, "Offline wake word detected: %s", audio_service_.GetLastWakeWord().c_str());
+            audio_service_.EnableWakeWordDetection(true);
+        }
+        return;
+    }
+#endif
     if (!protocol_) {
         return;
     }
@@ -1267,8 +1295,18 @@ void Application::HandleStateChangedEvent() {
             break;
         case kDeviceStateWifiConfiguring:
             audio_service_.EnableVoiceProcessing(false);
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+            audio_service_.EnableWakeWordDetection(!IsMicrophoneStandby());
+#else
+            audio_service_.EnableWakeWordDetection(false);
+#endif
+            break;
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+        case kDeviceStateAudioTesting:
+        case kDeviceStateActivating:
             audio_service_.EnableWakeWordDetection(false);
             break;
+#endif
         default:
             // Do nothing
             break;

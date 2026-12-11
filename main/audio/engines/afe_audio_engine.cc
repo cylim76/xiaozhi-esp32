@@ -16,6 +16,9 @@
 #include "audio_service.h"
 #include "settings.h"
 #include "wake_words/custom_wake_word.h"
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+#include "wake_words/korean_wake_word.h"
+#endif
 
 #define TAG "AfeAudioEngine"
 
@@ -92,12 +95,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         wake_detector_ = WakeDetector::kMultiNet;
         custom_wake_word_ = std::make_unique<CustomWakeWord>();
         custom_wake_word_->OnWakeWordDetected([this](const std::string& wake_word) {
-            last_detected_wake_word_ = wake_word;
-            xEventGroupClearBits(event_group_, kWakeWordEnabled);
-            UpdateActiveState();
-            if (wake_word_detected_callback_) {
-                wake_word_detected_callback_(wake_word);
-            }
+            NotifyWakeWordDetected(wake_word);
         });
         if (!custom_wake_word_->Initialize(codec_, models_)) {
             ESP_LOGE(TAG, "Failed to initialize MultiNet wake-word detector");
@@ -273,6 +271,14 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
              heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
              heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+    auto korean = std::make_unique<KoreanWakeWord>();
+    if (korean->Initialize()) {
+        korean_wake_word_ = std::move(korean);
+    } else {
+        ESP_LOGE(TAG, "Korean wake-word model unavailable");
+    }
+#endif
     return true;
 }
 
@@ -339,11 +345,19 @@ void AfeAudioEngine::EnableDeviceAec(bool enable) {
 bool AfeAudioEngine::HasWakeWord() const { return wake_detector_ != WakeDetector::kNone; }
 
 std::vector<std::string> AfeAudioEngine::GetWakeWords() const {
+    std::vector<std::string> words;
     if (web_custom_available_) {
         std::lock_guard<std::mutex> lock(wake_setup_mutex_);
-        return custom_enabled_ ? std::vector<std::string>{saved_word_} : wake_words_;
+        words = custom_enabled_ ? std::vector<std::string>{saved_word_} : wake_words_;
+    } else {
+        words = custom_wake_word_ ? custom_wake_word_->GetWakeWords() : wake_words_;
     }
-    return custom_wake_word_ ? custom_wake_word_->GetWakeWords() : wake_words_;
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+    if (korean_wake_word_ && korean_wake_word_->Ready()) {
+        words.emplace_back(KoreanWakeWord::kWord);
+    }
+#endif
+    return words;
 }
 
 bool AfeAudioEngine::IsWakeWordDetectionEnabled() const {
@@ -374,6 +388,11 @@ void AfeAudioEngine::OnVadStateChange(std::function<void(bool speaking)> callbac
 
 void AfeAudioEngine::UpdateActiveState() {
     EventBits_t bits = xEventGroupGetBits(event_group_);
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+    if ((bits & kWakeWordEnabled) == 0) {
+        korean_reset_pending_ = true;
+    }
+#endif
     const bool afe_active =
         afe_data_ != nullptr && ((bits & kWakeWordEnabled) ||
                                  (kUseAfeForVoiceProcessing && (bits & kVoiceProcessingEnabled)));
@@ -499,6 +518,11 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result, uint
                 custom_wake_word_->Start();
                 custom_wake_word_->FeedMono(result->data, result->data_size / sizeof(int16_t));
             }
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+            if (wake_setup_.trial == 0) {
+                FeedKoreanWakeWord(result->data, result->data_size / sizeof(int16_t), generation);
+            }
+#endif
             return;
         }
     }
@@ -506,6 +530,9 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result, uint
     wake_word_audio_cache_.Store(result->data, result->data_size / sizeof(int16_t));
 #endif
     if (result->wakeup_state != WAKENET_DETECTED) {
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+        FeedKoreanWakeWord(result->data, result->data_size / sizeof(int16_t), generation);
+#endif
         return;
     }
 
@@ -515,8 +542,31 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result, uint
         return;
     }
 
-    last_detected_wake_word_ = wake_words_[model_index];
-    xEventGroupClearBits(event_group_, kWakeWordEnabled);
+    NotifyWakeWordDetected(wake_words_[model_index]);
+}
+
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+void AfeAudioEngine::FeedKoreanWakeWord(const int16_t* pcm, size_t samples, uint32_t generation) {
+    if (!korean_wake_word_ || !IsWakeWordDetectionEnabled() ||
+        generation != control_generation_.load()) {
+        return;
+    }
+    if (korean_reset_pending_.exchange(false)) {
+        korean_wake_word_->Reset();
+    }
+    if (korean_wake_word_->Feed({pcm, samples}) && generation == control_generation_.load()) {
+        ESP_LOGI(TAG, "Korean wake word matched: %u/255",
+                 static_cast<unsigned>(korean_wake_word_->GetMetrics().last_score));
+        NotifyWakeWordDetected(KoreanWakeWord::kWord);
+    }
+}
+#endif
+
+void AfeAudioEngine::NotifyWakeWordDetected(const std::string& word) {
+    if ((xEventGroupClearBits(event_group_, kWakeWordEnabled) & kWakeWordEnabled) == 0) {
+        return;
+    }
+    last_detected_wake_word_ = word;
     // UpdateActiveState marks the AFE controls dirty; the next loop iteration
     // of ProcessingTask disables WakeNet via ApplyAfeControls.
     UpdateActiveState();
@@ -589,12 +639,7 @@ bool AfeAudioEngine::SetWebWakeCommand(const std::string& word, const std::strin
             }
             return;
         }
-        last_detected_wake_word_ = detected;
-        xEventGroupClearBits(event_group_, kWakeWordEnabled);
-        UpdateActiveState();
-        if (wake_word_detected_callback_) {
-            wake_word_detected_callback_(last_detected_wake_word_);
-        }
+        NotifyWakeWordDetected(detected);
     });
     custom_wake_word_ = std::move(detector);
     return true;
@@ -605,6 +650,9 @@ void AfeAudioEngine::InvalidateWakeAudio() {
     ++control_generation_;
     afe_control_dirty_ = true;
     reset_pending_ = true;
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+    korean_reset_pending_ = true;
+#endif
 }
 
 void AfeAudioEngine::CancelWakeTrial() {

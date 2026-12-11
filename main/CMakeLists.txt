@@ -1207,8 +1207,12 @@ if(CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD)
         list(APPEND CHAT_ASSETS "boards/bread-compact-wifi-lcd/korean_test/ko_wake_test.html")
     endif()
 endif()
+if(CONFIG_BILINGUAL_WAKE_WORD)
+    list(APPEND SOURCES "audio/wake_words/korean_wake_word.cc")
+    list(APPEND WAKE_ASSETS "audio/wake_words/models/openclaw_wake_word.tflite")
+endif()
 idf_component_register(SRCS ${SOURCES}
-                    EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS} ${CHAT_ASSETS}
+                    EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS} ${CHAT_ASSETS} ${WAKE_ASSETS}
                     INCLUDE_DIRS ${INCLUDE_DIRS}
                     WHOLE_ARCHIVE
                     PRIV_REQUIRES

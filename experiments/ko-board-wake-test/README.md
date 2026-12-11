@@ -19,4 +19,4 @@ python -m serial.tools.miniterm COM14 115200
 
 ## 模型来源
 
-模型和音频特征参数来自 [AgentDeck 固定版本](https://github.com/puritysb/AgentDeck/tree/547bc85a585c48c65b02fd5a554c8e8e1f2345df/esp32)，按随附的 MIT 许可分发。模型文件的 SHA-256 为 `f894827bb0b7579f0b58efdf3c91a9973118480892f5d5397a18c91319c05634`。
+模型和音频特征参数来自 [AgentDeck 固定版本](https://github.com/puritysb/AgentDeck/tree/547bc85a585c48c65b02fd5a554c8e8e1f2345df/esp32)，按 [MIT 许可](../../main/audio/wake_words/models/LICENSE-AgentDeck.txt)分发。测试程序和中韩固件共享检测器及模型。模型文件的 SHA-256 为 `f894827bb0b7579f0b58efdf3c91a9973118480892f5d5397a18c91319c05634`。

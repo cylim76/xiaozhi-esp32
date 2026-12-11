@@ -15,6 +15,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = "bread-compact-wifi-lcd"
 PAGE = ROOT / "main" / "boards" / BOARD / "korean_test" / "ko_wake_test.html"
+KOREAN_MODEL = ROOT / "main" / "audio" / "wake_words" / "models" / "openclaw_wake_word.tflite"
 BUNDLES = ROOT.parent / "firmware" / "ko-wake-test"
 VARIANTS = {
     "original": ("config.json", BOARD, "zh-CN", "CONFIG_LANGUAGE_ZH_CN=y"),
@@ -23,6 +24,12 @@ VARIANTS = {
         BOARD + "-ko-wake-test",
         "ko-KR",
         "CONFIG_LANGUAGE_KO_KR=y",
+    ),
+    "bilingual": (
+        "config.zh-ko-wake-test.json",
+        BOARD + "-zh-ko-wake-test",
+        "zh-CN",
+        "CONFIG_LANGUAGE_ZH_CN=y",
     ),
 }
 
@@ -56,6 +63,7 @@ def pack(variant):
     sdkconfig = set((ROOT / "sdkconfig").read_text(encoding="utf-8").splitlines())
     build_dir = ROOT / "build"
     enabled = "CONFIG_KOREAN_WEB_WAKE_TEST=y" in sdkconfig
+    bilingual = "CONFIG_BILINGUAL_WAKE_WORD=y" in sdkconfig
     required = {
         language,
         "CONFIG_IDF_TARGET_ESP32S3=y",
@@ -63,15 +71,18 @@ def pack(variant):
         "CONFIG_LCD_ST7789_240X320=y",
         "CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y",
     }
-    if not required <= sdkconfig or enabled != (variant == "korean"):
+    if (not required <= sdkconfig or enabled != (variant == "korean")
+            or bilingual != (variant == "bilingual")):
         raise ValueError(f"The current build configuration does not match {variant}.")
 
     args_filename = build_dir / "flasher_args.json"
     flash_config = json.loads(args_filename.read_text(encoding="utf-8"))
     flash_files = flash_config["flash_files"].values()
     application = build_dir / flash_config["app"]["file"]
-    contains_demo = "<title>한국어 호출어 테스트</title>".encode() in application.read_bytes()
-    if contains_demo != enabled:
+    image = application.read_bytes()
+    contains_demo = "<title>한국어 호출어 테스트</title>".encode() in image
+    contains_model = KOREAN_MODEL.read_bytes() in image
+    if contains_demo != enabled or contains_model != bilingual:
         raise ValueError("The application binary does not match the current build configuration.")
 
     BUNDLES.mkdir(parents=True, exist_ok=True)

@@ -19,6 +19,7 @@ python scripts\ko_wake_test.py web
 ```bat
 python scripts\ko_wake_test.py build original
 python scripts\ko_wake_test.py build korean
+python scripts\ko_wake_test.py build bilingual
 ```
 
 烧录包位于项目外层的 `firmware\ko-wake-test` 目录。选择其中一个版本和目标 COM 口，脚本会用该版本归档中的地址和文件烧录。
@@ -26,6 +27,13 @@ python scripts\ko_wake_test.py build korean
 ```bat
 python scripts\ko_wake_test.py flash original COM14
 python scripts\ko_wake_test.py flash korean COM15
+python scripts\ko_wake_test.py flash bilingual COM14
 ```
 
 韩语测试固件使用韩语设备界面，并在现有聊天服务上提供 `/ko-wake-test`。ESP32 由局域网 HTTP 直接打开时，浏览器可能限制麦克风。当前用本机 `localhost` 测试，或通过 HTTPS 访问该路由。韩语测试固件的物理唤醒仍用当前的板载引擎和词。
+
+## 中韩双语固件
+
+`robot-bilingual.zip` 在小智固件里同时监听中文配置和固定韩语词 `오픈클로`。中文侧可以使用「你好小智 / Hi ESP」，也可以在网页设置里用自己的中文唤醒词替换默认词。网页显示固件当前识别的词。用任意后端支持的语言在网页问身份或名字时，消息会附带当前词和设置入口，让后端用提问的语言补充到正常回答中。
+
+离线配网期间也能测试板载命中。在 115200 波特的串口里查看 `Offline wake word detected`。正常的语音和文字对话需要连到小智服务。自定义韩语名称及 KO5 模型生成服务仍需另行接入。

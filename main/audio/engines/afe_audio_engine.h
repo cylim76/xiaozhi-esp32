@@ -19,6 +19,9 @@
 #include "wake_words/wake_word_audio_cache.h"
 
 class CustomWakeWord;
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+class KoreanWakeWord;
+#endif
 
 class AfeAudioEngine : public AudioEngine {
 public:
@@ -86,6 +89,11 @@ private:
     WakeDetector wake_detector_ = WakeDetector::kNone;
 
     std::unique_ptr<CustomWakeWord> custom_wake_word_;
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+    std::unique_ptr<KoreanWakeWord> korean_wake_word_;
+    std::atomic<bool> korean_reset_pending_{false};
+    void FeedKoreanWakeWord(const int16_t* pcm, size_t samples, uint32_t generation);
+#endif
     bool web_custom_available_ = false;
     mutable std::mutex wake_setup_mutex_;
     bool custom_enabled_ = false;
@@ -124,6 +132,7 @@ private:
     void ApplyPendingReset();
     void OutputRawAudio(const std::vector<int16_t>& data);
     void HandleWakeWordResult(const afe_fetch_result_t* result, uint32_t generation);
+    void NotifyWakeWordDetected(const std::string& word);
     void HandleVoiceResult(const afe_fetch_result_t* result);
 };
 

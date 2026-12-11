@@ -994,6 +994,14 @@ config KOREAN_WEB_WAKE_TEST
         Include a browser-based Korean wake-word demo in the test build.
         Speech recognition and playback use the browser's audio devices.
 
+config BILINGUAL_WAKE_WORD
+    bool "Listen for the built-in Korean phrase alongside the Chinese wake profile"
+    depends on BOARD_TYPE_BREAD_COMPACT_WIFI_LCD && USE_AFE_WAKE_WORD
+    default n
+    help
+        Run the bundled Korean microWakeWord model (오픈클로) using the same
+        microphone frames as the existing WakeNet and MultiNet detectors.
+
 config USE_MULTILINE_CHAT_MESSAGE
     bool "Use multiline chat message display (default mode only)"
     depends on USE_DEFAULT_MESSAGE_STYLE
