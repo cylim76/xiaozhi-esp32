@@ -52,9 +52,15 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
       <button id="wakeWordSave" type="button">保存唤醒词</button>
     </div>
     <div id="customWakeSettings" hidden>
-      <label>离线唤醒词<select id="wakeSetupMode"><option value="default">默认 · 你好小智 / Hi ESP</option><option value="custom">自定义中文</option></select></label>
-      <button id="useDefaultWake" type="button">使用默认唤醒词</button>
-      <div id="customWakeForm" hidden>
+      <div id="wakeLanguageSettings" hidden>
+        <label>离线唤醒模式<select id="wakeLanguage"><option value="chinese">中文</option><option value="korean">韩语</option><option value="bilingual">中韩同时</option></select></label>
+        <button id="saveWakeLanguage" type="button">应用唤醒模式</button>
+        <p class="hint">板载韩语默认词为 오픈클로。</p>
+      </div>
+      <div id="chineseWakeSettings">
+        <label>中文唤醒词<select id="wakeSetupMode"><option value="default">默认 · 你好小智 / Hi ESP</option><option value="custom">自定义中文</option></select></label>
+        <button id="useDefaultWake" type="button">使用默认唤醒词</button>
+        <div id="customWakeForm" hidden>
         <button id="useSavedWake" type="button" hidden>使用已保存的自定义词</button>
         <label>自定义短语<input id="customWakeWord" maxlength="8" placeholder="例如 小智管家"></label>
         <label>拼音（多音字可修正）<input id="customWakePinyin" maxlength="63" autocomplete="off"></label>
@@ -68,6 +74,7 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
             <button id="cancelWakeTrial" class="secondary" type="button">取消</button>
           </div>
         </div>
+      </div>
       </div>
     </div>
     <div id="wakeWordResult" class="gateway-result" role="status">正在读取唤醒词设置…</div>
@@ -217,6 +224,8 @@ settingsToggle.onclick = () => {
     }
 };
 const wakeMode = document.querySelector('#wakeSetupMode');
+const wakeLanguage = document.querySelector('#wakeLanguage');
+const saveWakeLanguage = document.querySelector('#saveWakeLanguage');
 const wakeInput = document.querySelector('#customWakeWord');
 const wakePinyin = document.querySelector('#customWakePinyin');
 const wakeForm = document.querySelector('#customWakeForm');
@@ -226,6 +235,7 @@ const saveWake = document.querySelector('#saveWakeTrial');
 const attempts = Array.from(document.querySelectorAll('#wakeAttempts li'));
 let ownedTrial = 0;
 let wakePolling = 0;
+let appliedWakeLanguage = 'chinese';
 function sendWakeSetup(action, fields = {}) {
     if (ws && ws.readyState === 1) {
         ws.send(JSON.stringify({type:'wake_setup', action, trial:ownedTrial, ...fields}));
@@ -239,6 +249,7 @@ function stopWakePolling() {
 }
 function setWakeMode() {
     const custom = wakeMode.value === 'custom';
+    document.querySelector('#chineseWakeSettings').hidden = appliedWakeLanguage === 'korean';
     wakeForm.hidden = !custom;
     document.querySelector('#useDefaultWake').hidden = custom;
 }
@@ -249,6 +260,10 @@ function showWakeSetup(message) {
         if (message.error) wakeWordResult.textContent = message.error;
         return;
     }
+    document.querySelector('#wakeLanguageSettings').hidden = !message.korean_available;
+    appliedWakeLanguage = message.language_mode || 'chinese';
+    wakeLanguage.value = appliedWakeLanguage;
+    wakeLanguage.disabled = saveWakeLanguage.disabled = Boolean(message.trial);
     if (message.action === 'start' && message.trial && !message.error) {
         ownedTrial = message.trial;
         stopWakePolling();
@@ -293,6 +308,7 @@ wakeMode.onchange = () => {
     if (wakeMode.value === 'default' && ownedTrial) sendWakeSetup('cancel');
     setWakeMode();
 };
+saveWakeLanguage.onclick = () => sendWakeSetup('language', {word: wakeLanguage.value});
 wakeInput.oninput = () => {
     const value = wakeInput.value.trim();
     if (window.pinyinPro && /^[\u4e00-\u9fff]{2,8}$/.test(value)) {
@@ -458,6 +474,8 @@ esp_err_t TextChatServer::WebSocketHandler(httpd_req_t* req) {
             operation = WakeSetupAction::Cancel;
         else if (action == "save")
             operation = WakeSetupAction::Save;
+        else if (action == "language")
+            operation = WakeSetupAction::SetLanguage;
         const bool needs_microphone =
             operation == WakeSetupAction::Start || operation == WakeSetupAction::Listen;
         WakeSetupStatus status;
@@ -478,6 +496,10 @@ esp_err_t TextChatServer::WebSocketHandler(httpd_req_t* req) {
         cJSON_AddStringToObject(reply, "action", action.c_str());
         cJSON_AddBoolToObject(reply, "available", status.available);
         cJSON_AddBoolToObject(reply, "custom_enabled", status.custom_enabled);
+        cJSON_AddBoolToObject(reply, "korean_available", status.korean_available);
+        const char* language = status.language_mode == WakeLanguageMode::Korean ? "korean" :
+            status.language_mode == WakeLanguageMode::Bilingual ? "bilingual" : "chinese";
+        cJSON_AddStringToObject(reply, "language_mode", language);
         cJSON_AddBoolToObject(reply, "listening", status.listening);
         auto* active_words = cJSON_AddArrayToObject(reply, "active_words");
         if (active_words != nullptr) {

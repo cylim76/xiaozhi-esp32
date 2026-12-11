@@ -275,6 +275,12 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     auto korean = std::make_unique<KoreanWakeWord>();
     if (korean->Initialize()) {
         korean_wake_word_ = std::move(korean);
+        const auto saved = Settings("wake_word").GetInt(
+            "lang_mode", static_cast<int32_t>(WakeLanguageMode::Bilingual));
+        if (saved >= static_cast<int32_t>(WakeLanguageMode::Chinese) &&
+            saved <= static_cast<int32_t>(WakeLanguageMode::Bilingual)) {
+            wake_language_ = static_cast<WakeLanguageMode>(saved);
+        }
     } else {
         ESP_LOGE(TAG, "Korean wake-word model unavailable");
     }
@@ -345,6 +351,12 @@ void AfeAudioEngine::EnableDeviceAec(bool enable) {
 bool AfeAudioEngine::HasWakeWord() const { return wake_detector_ != WakeDetector::kNone; }
 
 std::vector<std::string> AfeAudioEngine::GetWakeWords() const {
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+    const auto language = EffectiveWakeLanguage();
+    if (language == WakeLanguageMode::Korean) {
+        return {KoreanWakeWord::kWord};
+    }
+#endif
     std::vector<std::string> words;
     if (web_custom_available_) {
         std::lock_guard<std::mutex> lock(wake_setup_mutex_);
@@ -353,7 +365,7 @@ std::vector<std::string> AfeAudioEngine::GetWakeWords() const {
         words = custom_wake_word_ ? custom_wake_word_->GetWakeWords() : wake_words_;
     }
 #ifdef CONFIG_BILINGUAL_WAKE_WORD
-    if (korean_wake_word_ && korean_wake_word_->Ready()) {
+    if (language == WakeLanguageMode::Bilingual) {
         words.emplace_back(KoreanWakeWord::kWord);
     }
 #endif
@@ -430,7 +442,11 @@ void AfeAudioEngine::ApplyAfeControls() {
     EventBits_t bits = xEventGroupGetBits(event_group_);
     if (wake_detector_ == WakeDetector::kWakeNet) {
         std::lock_guard<std::mutex> lock(wake_setup_mutex_);
-        if ((bits & kWakeWordEnabled) && !custom_enabled_ && wake_setup_.trial == 0) {
+        bool chinese_allowed = true;
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+        chinese_allowed = EffectiveWakeLanguage() != WakeLanguageMode::Korean;
+#endif
+        if ((bits & kWakeWordEnabled) && chinese_allowed && !custom_enabled_ && wake_setup_.trial == 0) {
             afe_iface_->enable_wakenet(afe_data_);
         } else {
             afe_iface_->disable_wakenet(afe_data_);
@@ -501,6 +517,15 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result, uint
         custom_wake_word_->FeedMono(result->data, result->data_size / sizeof(int16_t));
         return;
     }
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+    if (EffectiveWakeLanguage() == WakeLanguageMode::Korean) {
+#if CONFIG_SEND_WAKE_WORD_DATA
+        wake_word_audio_cache_.Store(result->data, result->data_size / sizeof(int16_t));
+#endif
+        FeedKoreanWakeWord(result->data, result->data_size / sizeof(int16_t), generation);
+        return;
+    }
+#endif
 
     if (web_custom_available_) {
         std::lock_guard<std::mutex> lock(wake_setup_mutex_);
@@ -546,8 +571,14 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result, uint
 }
 
 #ifdef CONFIG_BILINGUAL_WAKE_WORD
+WakeLanguageMode AfeAudioEngine::EffectiveWakeLanguage() const {
+    return korean_wake_word_ && korean_wake_word_->Ready()
+               ? wake_language_.load()
+               : WakeLanguageMode::Chinese;
+}
+
 void AfeAudioEngine::FeedKoreanWakeWord(const int16_t* pcm, size_t samples, uint32_t generation) {
-    if (!korean_wake_word_ || !IsWakeWordDetectionEnabled() ||
+    if (EffectiveWakeLanguage() == WakeLanguageMode::Chinese || !IsWakeWordDetectionEnabled() ||
         generation != control_generation_.load()) {
         return;
     }
@@ -689,8 +720,52 @@ WakeSetupStatus AfeAudioEngine::ConfigureWakeWord(WakeSetupAction action, uint32
     const int64_t now = esp_timer_get_time();
     UpdateWakeTrial(now);
     const char* error = nullptr;
-    if (action == WakeSetupAction::Start) {
-        if (!SetWebWakeCommand(word, pinyin)) {
+    bool chinese_allowed = true;
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+    chinese_allowed = EffectiveWakeLanguage() != WakeLanguageMode::Korean;
+#endif
+    if (action == WakeSetupAction::SetLanguage) {
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+        auto language = WakeLanguageMode::Chinese;
+        if (word == "korean") {
+            language = WakeLanguageMode::Korean;
+        } else if (word == "bilingual") {
+            language = WakeLanguageMode::Bilingual;
+        } else if (word != "chinese") {
+            error = "未知的唤醒模式。";
+        }
+        if (!error && language != WakeLanguageMode::Chinese &&
+            (!korean_wake_word_ || !korean_wake_word_->Ready())) {
+            error = "韩语唤醒模型还未就绪。";
+        }
+        if (!error && language != wake_language_.load()) {
+            nvs_handle_t handle;
+            auto result = nvs_open("wake_word", NVS_READWRITE, &handle);
+            if (result == ESP_OK) {
+                result = nvs_set_i32(handle, "lang_mode", static_cast<int32_t>(language));
+                if (result == ESP_OK) {
+                    result = nvs_commit(handle);
+                }
+                nvs_close(handle);
+            }
+            if (result == ESP_OK) {
+                wake_language_ = language;
+                if (wake_setup_.trial != 0) {
+                    CancelWakeTrial();
+                } else {
+                    InvalidateWakeAudio();
+                }
+            } else {
+                error = "无法保存唤醒模式。";
+            }
+        }
+#else
+        error = "当前固件没有韩语唤醒模型。";
+#endif
+    } else if (action == WakeSetupAction::Start) {
+        if (!chinese_allowed) {
+            error = "请先切换到中文或中韩同时，再试说中文词。";
+        } else if (!SetWebWakeCommand(word, pinyin)) {
             error = "请输入 2–8 个汉字和对应拼音，或检查语音模型。";
         } else {
             wake_setup_ = {};
@@ -755,6 +830,10 @@ WakeSetupStatus AfeAudioEngine::ConfigureWakeWord(WakeSetupAction action, uint32
     }
     auto status = wake_setup_;
     status.available = true;
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+    status.korean_available = korean_wake_word_ && korean_wake_word_->Ready();
+    status.language_mode = EffectiveWakeLanguage();
+#endif
     status.custom_enabled = custom_enabled_;
     status.saved_word = saved_word_;
     status.saved_pinyin = saved_pinyin_;

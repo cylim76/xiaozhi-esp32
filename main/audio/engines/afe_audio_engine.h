@@ -92,6 +92,8 @@ private:
 #ifdef CONFIG_BILINGUAL_WAKE_WORD
     std::unique_ptr<KoreanWakeWord> korean_wake_word_;
     std::atomic<bool> korean_reset_pending_{false};
+    std::atomic<WakeLanguageMode> wake_language_{WakeLanguageMode::Bilingual};
+    WakeLanguageMode EffectiveWakeLanguage() const;
     void FeedKoreanWakeWord(const int16_t* pcm, size_t samples, uint32_t generation);
 #endif
     bool web_custom_available_ = false;

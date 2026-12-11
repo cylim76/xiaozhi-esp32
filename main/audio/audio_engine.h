@@ -12,12 +12,15 @@
 
 #include "audio_codec.h"
 
-enum class WakeSetupAction { Status, Start, Listen, Save, Cancel, Default, Custom };
+enum class WakeSetupAction { Status, Start, Listen, Save, Cancel, Default, Custom, SetLanguage };
+enum class WakeLanguageMode { Chinese, Korean, Bilingual };
 
 struct WakeSetupStatus {
     bool available = false;
     bool listening = false;
     bool custom_enabled = false;
+    bool korean_available = false;
+    WakeLanguageMode language_mode = WakeLanguageMode::Chinese;
     uint32_t trial = 0;
     std::array<int, 3> results{};  // 0 pending, 1 detected, -1 timed out
     std::string saved_word;
