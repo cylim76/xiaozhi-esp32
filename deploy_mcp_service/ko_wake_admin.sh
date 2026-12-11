@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+app=/opt/xiaozhi-ko-wake
+state=/var/lib/xiaozhi-ko-wake
+config=/etc/xiaozhi-ko-wake
+account=xiaozhi-ko-wake
+service=xiaozhi-ko-wake.service
+unit=/etc/systemd/system/$service
+
+usage() {
+    cat <<'EOF'
+bash deploymcp.sh ko-wake install
+bash deploymcp.sh ko-wake install --tls FULLCHAIN.pem PRIVKEY.pem [PORT]
+bash deploymcp.sh ko-wake tls-sync FULLCHAIN.pem PRIVKEY.pem
+bash deploymcp.sh ko-wake pair-code
+bash deploymcp.sh ko-wake status
+EOF
+}
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+copy_tls() {
+    local cert=$1 key=$2
+    [[ -r $cert && -r $key ]] || die '无法读取证书或私钥。'
+    openssl x509 -checkend 60 -noout -in "$cert" >/dev/null || die '证书已过期或即将过期。'
+    local cert_public key_public
+    cert_public=$(openssl x509 -in "$cert" -pubkey -noout)
+    key_public=$(openssl pkey -pubout -in "$key")
+    [[ $cert_public == "$key_public" ]] || die '证书和私钥不匹配。'
+    install -d -m 0750 -o root -g "$account" "$config"
+    install -m 0640 -o root -g "$account" "$cert" "$config/fullchain.new"
+    install -m 0640 -o root -g "$account" "$key" "$config/privkey.new"
+    mv -f -- "$config/fullchain.new" "$config/fullchain.pem"
+    mv -f -- "$config/privkey.new" "$config/privkey.pem"
+}
+
+install_service() {
+    local bind=127.0.0.1 port=18765 tls='' capabilities=''
+    if [[ ${1:-} == --tls && ( $# == 3 || $# == 4 ) ]]; then
+        bind=0.0.0.0
+        port=${4:-443}
+        [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || die '端口号无效。'
+        tls=" --cert $config/fullchain.pem --key $config/privkey.pem"
+        if (( port < 1024 )); then capabilities=CAP_NET_BIND_SERVICE; fi
+    elif (( $# > 0 )); then
+        usage
+        exit 2
+    fi
+    command -v python3 >/dev/null && command -v ffmpeg >/dev/null || die '请先安装 python3-venv 和 ffmpeg。'
+    if ! id "$account" >/dev/null 2>&1; then
+        useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$account"
+    fi
+    install -d -m 0755 -o root -g root "$app"
+    install -d -m 0700 -o "$account" -g "$account" "$state"
+    if [[ ! -x $app/.venv/bin/python ]]; then
+        python3 -m venv "$app/.venv"
+    fi
+    "$app/.venv/bin/python" -m pip --disable-pip-version-check --timeout 20 install \
+        --only-binary=:all: -r "$source_dir/ko_wake_requirements.txt"
+    "$app/.venv/bin/python" -c 'import edge_tts, pymicro_features'
+    if [[ $source_dir != "$app" ]]; then
+        install -m 0644 "$source_dir/ko_wake_generator.py" "$source_dir/ko_wake_service.py" \
+            "$source_dir/ko_wake_requirements.txt" "$source_dir/ko_wake_admin.sh" "$app/"
+    fi
+    if [[ -n $tls ]]; then copy_tls "$2" "$3"; fi
+    cat > "$unit" <<EOF
+[Unit]
+Description=XiaoZhi Korean Wake Model API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$account
+Group=$account
+WorkingDirectory=$app
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=$app/.venv/bin/python -u $app/ko_wake_service.py --state-dir $state serve --bind $bind --port $port$tls
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=$state
+CapabilityBoundingSet=$capabilities
+AmbientCapabilities=$capabilities
+MemoryMax=256M
+CPUQuota=75%
+TasksMax=64
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable "$service"
+    systemctl restart "$service"
+    for _ in 1 2 3 4 5; do
+        if systemctl is-active --quiet "$service"; then
+            if "$app/.venv/bin/python" - "$port" <<'PY'
+import socket
+import sys
+
+try:
+    with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=1):
+        pass
+except OSError:
+    sys.exit(1)
+PY
+            then return; fi
+        fi
+        sleep 1
+    done
+    die "启动验证失败。请查看 journalctl -u $service。"
+}
+
+command=${1:-help}
+if [[ $command == help || $command == --help ]]; then usage; exit 0; fi
+[[ $EUID == 0 ]] || die '请使用 root 或 sudo 运行。'
+shift
+exec 9>/run/lock/xiaozhi-ko-wake.lock
+flock -x 9
+case $command in
+    install) install_service "$@" ;;
+    tls-sync)
+        (( $# == 2 )) || die 'tls-sync 需要证书和私钥两个路径。'
+        copy_tls "$1" "$2"
+        systemctl try-restart "$service"
+        ;;
+    pair-code)
+        (( $# == 0 )) || die 'pair-code 不接受参数。'
+        runuser -u "$account" -- "$app/.venv/bin/python" "$app/ko_wake_service.py" --state-dir "$state" pair-code
+        ;;
+    status) systemctl status --no-pager "$service" ;;
+    *) usage; exit 2 ;;
+esac

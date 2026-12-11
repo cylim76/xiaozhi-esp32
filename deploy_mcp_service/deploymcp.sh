@@ -292,4 +292,9 @@ if [[ ${1:-} == --extract ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == ko-wake ]]; then
+    shift
+    exec bash "$script_dir/ko_wake_admin.sh" "$@"
+fi
+
 exec python3 "$script_dir/mcp_admin.py" "$@"

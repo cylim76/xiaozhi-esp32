@@ -502,9 +502,9 @@ def manage_menu():
     while True:
         command = console_menu("小智 MCP 多智能体管理", [
             "添加智能体", "修改智能体配置", "查看实例状态", "启停实例", "备份 / 还原",
-            "迁移旧版单实例", "退出",
+            "迁移旧版单实例", "韩语唤醒服务", "退出",
         ])
-        if command in (None, 6):
+        if command in (None, 7):
             return
         try:
             if command == 0:
@@ -541,6 +541,10 @@ def manage_menu():
             elif command == 5 and confirm("迁移旧服务？旧端点会短暂断开，失败时尝试回退。"):
                 name = input("旧智能体的实例名 [office]：").strip() or "office"
                 migrate(name, Path("/var/backups/xiaozhi-mcp"), prompt_passphrase(new=True))
+            elif command == 6:
+                action = console_menu("韩语唤醒服务", ["查看服务状态", "生成一次性配对码", "返回"])
+                if action in (0, 1):
+                    run("bash", str(HERE / "ko_wake_admin.sh"), ("status", "pair-code")[action])
         except (ValueError, OperationError, OSError) as exc:
             print(f"操作未完成：{exc}", file=sys.stderr)
         input("\n按 Enter 返回菜单。")

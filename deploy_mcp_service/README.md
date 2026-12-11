@@ -1,5 +1,29 @@
 # 小智 MCP 多智能体部署与管理
 
+## 韩语自定义唤醒服务
+
+韩语模型服务是独立的 systemd 服务，同一实例可以给多台机器人生成模型。每台机器人使用自己的配对凭据。Linux 需要 Python 3.11 或更高版本、Python venv 和 FFmpeg。
+
+先在服务器本机试运行：
+
+```bash
+sudo bash deploymcp.sh ko-wake install
+curl -fsS http://127.0.0.1:18765/health
+```
+
+为服务器准备受信任的 HTTPS 证书后，可启用公网端口。证书必须覆盖机器人设置中填写的域名或 IP 地址。
+
+```bash
+sudo bash deploymcp.sh ko-wake install --tls /path/to/fullchain.pem /path/to/privkey.pem
+sudo bash deploymcp.sh ko-wake pair-code
+```
+
+将证书续期工具的部署钩子设置为调用 `ko-wake tls-sync`，并传入续期后的证书和私钥路径。
+
+安装后的管理命令也可直接从 `/opt/xiaozhi-ko-wake/ko_wake_admin.sh` 运行。例如 `sudo bash /opt/xiaozhi-ko-wake/ko_wake_admin.sh pair-code`。
+
+在机器人网页勾选并保存「韩语唤醒」，选「韩语 → 自定义」，展开「模型服务」。填 HTTPS 地址和 8 位配对码。码在 5 分钟内有效，每台机器人使用一个新码。配对后，输入实际要说的完整韩语短语，生成、试说成功再保存。模型生成时会尽量排除测试中选取的近音样本，实际环境中的识别效果以机器人试说为准。
+
 一台服务器只安装一份搜索程序和 Python 虚拟环境。每个小智智能体各有一个 `xiaozhi-mcp@实例名.service` 和独立的接入点、OpenAI Key、模型。办公室和家里可以分别使用 `office` 与 `home`。同一智能体下的多台机器人共用该实例。
 
 ## 安装和日常管理
