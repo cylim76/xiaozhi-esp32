@@ -22,7 +22,7 @@ sudo bash deploymcp.sh ko-wake pair-code
 
 安装后的管理命令也可直接从 `/opt/xiaozhi-ko-wake/ko_wake_admin.sh` 运行。例如 `sudo bash /opt/xiaozhi-ko-wake/ko_wake_admin.sh pair-code`。
 
-只有公网 IPv4 时，可用下列命令申请 Let's Encrypt IP 证书并启用自动续期。请先放通 TCP 80 和所选 HTTPS 端口，80 用于签发和续期的 HTTP 验证。使用非 443 端口时，机器人设置里的 HTTPS 地址要带端口。将示例 IP 替换成自己的公网地址。
+只有公网 IPv4 时，可用下列命令申请 Let's Encrypt IP 证书并启用自动续期。脚本申请 RSA 证书并优先使用 ISRG Root X1 证书链，便于现有 ESP32 固件验证。请先放通 TCP 80 和所选 HTTPS 端口，80 用于签发和续期的 HTTP 验证。使用非 443 端口时，机器人设置里的 HTTPS 地址要带端口。将示例 IP 替换成自己的公网地址。
 
 ```bash
 sudo bash deploymcp.sh ko-wake public-ip 203.0.113.10 8443

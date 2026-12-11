@@ -133,7 +133,7 @@ PY
     local acme_work=/var/lib/xiaozhi-ko-wake-acme
     local acme_logs=/var/log/xiaozhi-ko-wake-acme
     local certbot=$acme/.venv/bin/certbot
-    local cert_name=xiaozhi-ko-wake-ip
+    local cert_name=xiaozhi-ko-wake-ip-rsa
     local lineage=$acme_config/live/$cert_name
     local renewal=xiaozhi-ko-wake-renew
 
@@ -143,7 +143,8 @@ PY
         "$acme/.venv/bin/python" -m pip --disable-pip-version-check --timeout 20 install 'certbot>=5.4,<6'
     fi
     "$certbot" certonly --config-dir "$acme_config" --work-dir "$acme_work" --logs-dir "$acme_logs" \
-        --standalone --preferred-profile shortlived --ip-address "$ip" --cert-name "$cert_name" \
+        --standalone --preferred-profile shortlived --preferred-chain 'ISRG Root X1' \
+        --key-type rsa --rsa-key-size 2048 --ip-address "$ip" --cert-name "$cert_name" \
         --keep-until-expiring --non-interactive --agree-tos --register-unsafely-without-email
     install_service --tls "$lineage/fullchain.pem" "$lineage/privkey.pem" "$port"
 
