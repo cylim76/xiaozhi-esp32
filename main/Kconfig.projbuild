@@ -986,6 +986,14 @@ config JC4827W543_EXTERNAL_AMP
         what a stock unit uses. Enable this only if you drive an external I2S
         amplifier from the expansion headers instead.
 
+config KOREAN_WEB_WAKE_TEST
+    bool "Korean browser wake-word test page"
+    depends on BOARD_TYPE_BREAD_COMPACT_WIFI_LCD && HTTPD_WS_SUPPORT
+    default n
+    help
+        Include a browser-based Korean wake-word demo in the test build.
+        Speech recognition and playback use the browser's audio devices.
+
 config USE_MULTILINE_CHAT_MESSAGE
     bool "Use multiline chat message display (default mode only)"
     depends on USE_DEFAULT_MESSAGE_STYLE

@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>한국어 호출어 테스트</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, "Malgun Gothic", sans-serif; color: #18272a; background: #eaf1f0; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(100% - 32px, 560px); margin: clamp(20px, 8vh, 80px) auto; }
+    h1 { margin: 0 0 14px; font-size: clamp(24px, 6vw, 34px); letter-spacing: -.04em; }
+    h2 { font-size: 17px; margin: 0 0 14px; }
+    section { padding: 22px; margin-block: 14px; background: white; border: 1px solid #ccdad7; border-radius: 16px; }
+    p, li { line-height: 1.5; }
+    .note { font-size: 14px; color: #475d60; }
+    label { display: block; font-weight: 650; }
+    input, button { font: inherit; padding: 10px 14px; border-radius: 9px; }
+    input { width: 100%; margin-top: 8px; border: 1px solid #93aaa5; }
+    button { border: 1px solid transparent; background: #176355; color: white; cursor: pointer; font-weight: 650; }
+    button.secondary { color: #165b50; background: #e4eeec; }
+    button:disabled { opacity: .45; cursor: default; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+    output { font-weight: 700; color: #165b50; overflow-wrap: anywhere; }
+    #status { padding: 12px; border-radius: 9px; background: #edf4f3; }
+    #status[data-error="true"] { color: #831f25; background: #faecec; }
+    .reading { margin: 6px 0; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>한국어 호출어 테스트</h1>
+  <p class="note" id="requirements">Chrome에서 마이크를 허용하세요. 음성 인식에는 인터넷이 필요할 수 있습니다.</p>
+  <section>
+    <h2>호출어 설정</h2>
+    <label for="name">로봇 이름 (한글 1~8자)</label>
+    <input id="name" maxlength="8" value="보리" autocomplete="off" spellcheck="false">
+    <p>테스트 호출어 <output id="draft" for="name"></output></p>
+    <div class="actions">
+      <button type="button" class="secondary" id="trial">말해 보기</button>
+      <button type="button" id="save" disabled>저장</button>
+    </div>
+    <p class="note" id="trial-result">세 번 말해 보고, 한 번 이상 인식되면 저장할 수 있습니다.</p>
+  </section>
+  <section>
+    <h2>음성 테스트</h2>
+    <p>사용 중인 호출어 <output id="active"></output></p>
+    <div class="actions">
+      <button type="button" id="start">마이크 켜기</button>
+      <button type="button" id="stop" class="secondary" disabled>정지</button>
+      <button type="button" id="speaker" class="secondary">스피커 테스트</button>
+    </div>
+    <p id="status" role="status" aria-live="polite">대기 중</p>
+    <p class="reading">인식 <output id="recognized">—</output></p>
+    <p class="reading">응답 <output id="reply">—</output></p>
+    <p class="note">호출어 뒤에 잠시 기다렸다가 “이름이 뭐야?” 또는 “지금 몇 시야?”라고 말해 보세요. 응답은 테스트용입니다.</p>
+  </section>
+</main>
+<script>
+(() => {
+  const field = (id) => document.getElementById(id);
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const synthesis = window.speechSynthesis;
+  const storageKey = 'xiaozhi.koWakeTest.name';
+  const defaultName = '보리';
+  const validName = (name) => /^[가-힣]{1,8}$/u.test(name);
+  const phrase = (name) => '안녕 ' + name;
+  const compact = (text) => text.normalize('NFKC').replace(/[\p{P}\p{Z}\s]/gu, '');
+
+  let savedName = defaultName;
+  try {
+    const previousName = localStorage.getItem(storageKey);
+    if (previousName && validName(previousName)) savedName = previousName;
+  } catch (_) {
+    // Private browsing may prevent persistence.
+  }
+  field('name').value = savedName;
+
+  let currentRecognition = null;
+  let generation = 0;
+  let restartTimer = null;
+  let speechTimer = null;
+  let mode = 'idle';
+  let trials = [];
+
+  const usable = Boolean(window.isSecureContext && SpeechRecognition);
+  function status(message, error = false) {
+    field('status').textContent = message;
+    field('status').dataset.error = String(error);
+  }
+
+  function render() {
+    const candidate = field('name').value.trim();
+    const valid = validName(candidate);
+    field('draft').textContent = valid ? phrase(candidate) : '—';
+    field('active').textContent = phrase(savedName);
+    field('name').disabled = mode !== 'idle';
+    const allTrialsMissed = trials.length === 3 && !trials.includes(true);
+    field('trial').disabled = !usable || !valid || mode !== 'idle' ||
+      (trials.length === 3 && !allTrialsMissed);
+    field('trial').textContent = allTrialsMissed ? '다시 말해 보기' : '말해 보기';
+    field('save').disabled = !valid || mode !== 'idle' || trials.length !== 3 || !trials.includes(true);
+    field('start').disabled = !usable || mode !== 'idle';
+    field('speaker').disabled = !synthesis || mode !== 'idle';
+    field('stop').disabled = mode === 'idle';
+    if (!trials.length) {
+      field('trial-result').textContent = '세 번 말해 보고, 한 번 이상 인식되면 저장할 수 있습니다.';
+      return;
+    }
+    const matches = trials.filter(Boolean).length;
+    field('trial-result').textContent = `${trials.length}/3회 완료, ${matches}회 인식` +
+      (allTrialsMissed ? ' · 다시 시도하거나 다른 이름을 입력하세요.' : '');
+  }
+
+  function stop(message = '대기 중', error = false) {
+    generation += 1;
+    clearTimeout(restartTimer);
+    clearTimeout(speechTimer);
+    const previous = currentRecognition;
+    currentRecognition = null;
+    if (previous) previous.abort();
+    synthesis?.cancel();
+    mode = 'idle';
+    status(message, error);
+    render();
+  }
+
+  const errors = {
+    'not-allowed': '마이크 권한을 허용한 뒤 다시 시도하세요.',
+    'service-not-allowed': '음성 인식 서비스를 사용할 수 없습니다. Chrome에서 다시 시도하세요.',
+    'audio-capture': '마이크를 찾을 수 없습니다. 입력 장치를 확인하세요.',
+    network: '음성 인식 서비스에 연결할 수 없습니다. 인터넷 연결을 확인하세요.',
+    'language-not-supported': '이 브라우저의 음성 인식 서비스가 한국어를 지원하지 않습니다.'
+  };
+
+  function listen(onResult, onSilence) {
+    const instance = new SpeechRecognition();
+    instance.lang = 'ko-KR';
+    instance.interimResults = false;
+    currentRecognition = instance;
+    let outcome = '';
+    instance.onresult = (event) => {
+      if (currentRecognition === instance) outcome = event.results[event.resultIndex][0].transcript;
+    };
+    instance.onerror = ({error}) => {
+      if (currentRecognition !== instance || error === 'no-speech') return;
+      stop(errors[error] || '음성 인식 오류: ' + error, true);
+    };
+    instance.onend = () => {
+      if (currentRecognition !== instance) return;
+      currentRecognition = null;
+      if (outcome) {
+        field('recognized').textContent = outcome;
+        onResult(outcome);
+      } else {
+        onSilence();
+      }
+    };
+    try {
+      instance.start();
+    } catch (_) {
+      stop('마이크를 시작하지 못했습니다. 다른 탭에서 마이크를 사용하는지 확인하세요.', true);
+    }
+  }
+
+  function speak(text, onDone) {
+    field('reply').textContent = text;
+    if (!synthesis) {
+      onDone();
+      return;
+    }
+    const session = generation;
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = 'ko-KR';
+    const koreanVoice = synthesis.getVoices().find((voice) => /^ko(?:-|$)/i.test(voice.lang));
+    if (koreanVoice) utterance.voice = koreanVoice;
+    let finished = false;
+    function finish(audioFailed) {
+      if (finished || session !== generation) return;
+      finished = true;
+      clearTimeout(speechTimer);
+      if (audioFailed) {
+        synthesis.cancel();
+        stop('한국어 재생에 실패했습니다. 시스템의 한국어 음성과 출력 장치를 확인하세요.', true);
+        return;
+      }
+      onDone();
+    }
+    utterance.onend = () => finish(false);
+    utterance.onerror = () => finish(true);
+    speechTimer = setTimeout(() => finish(true), 10000);
+    synthesis.speak(utterance);
+  }
+
+  function answer(question) {
+    const words = compact(question);
+    if (words.includes('이름')) return '저는 ' + savedName + '입니다.';
+    if (words.includes('몇시') || words.includes('시간')) {
+      return '지금은 ' + new Intl.DateTimeFormat('ko-KR', {
+        hour: 'numeric', minute: 'numeric'
+      }).format(new Date()) + '입니다.';
+    }
+    return '질문을 들었어요. 이름이나 현재 시간을 물어보세요.';
+  }
+
+  function listenForQuestion() {
+    mode = 'question';
+    status('질문을 말씀해 주세요.');
+    listen((question) => {
+      status('테스트 응답을 재생하고 있습니다.');
+      speak(answer(question), waitForWakeWord);
+    }, waitForWakeWord);
+  }
+
+  function waitForWakeWord() {
+    mode = 'wake';
+    status('호출어를 기다리는 중 · ' + phrase(savedName));
+    render();
+    const repeat = () => { restartTimer = setTimeout(waitForWakeWord, 350); };
+    listen((text) => {
+      if (compact(text) !== compact(phrase(savedName))) {
+        repeat();
+        return;
+      }
+      status('호출어를 인식했습니다.');
+      speak('네, 말씀하세요.', listenForQuestion);
+    }, repeat);
+  }
+
+  field('name').oninput = () => {
+    trials = [];
+    render();
+  };
+  field('trial').onclick = () => {
+    if (trials.length === 3) trials = [];
+    const expected = phrase(field('name').value.trim());
+    mode = 'trial';
+    render();
+    status('말해 주세요 · ' + expected);
+    const finishTrial = (result) => {
+      const matched = compact(result) === compact(expected);
+      trials.push(matched);
+      stop(matched ? '호출어를 인식했습니다.' : '호출어가 일치하지 않았습니다.', !matched);
+    };
+    listen(finishTrial, () => finishTrial(''));
+  };
+  field('save').onclick = () => {
+    savedName = field('name').value.trim();
+    trials = [];
+    try {
+      localStorage.setItem(storageKey, savedName);
+      status('이 브라우저에 저장했습니다.');
+    } catch (_) {
+      status('이 탭에서만 사용할 수 있습니다. 브라우저 저장소를 확인하세요.', true);
+    }
+    render();
+  };
+  field('start').onclick = waitForWakeWord;
+  field('stop').onclick = () => stop();
+  field('speaker').onclick = () => {
+    mode = 'playback';
+    render();
+    status('스피커를 테스트하고 있습니다.');
+    speak('안녕하세요. 스피커 테스트입니다.', () => stop('스피커 테스트가 끝났습니다.'));
+  };
+  window.addEventListener('pagehide', () => stop());
+
+  if (!window.isSecureContext) {
+    status('마이크를 사용하려면 HTTPS 또는 PC의 localhost에서 이 페이지를 여세요.', true);
+  } else if (!SpeechRecognition) {
+    status('이 브라우저에서 음성 인식을 사용할 수 없습니다. Chrome으로 열어 주세요.', true);
+  }
+  render();
+})();
+</script>
+</body>
+</html>

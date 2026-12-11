@@ -337,6 +337,16 @@ std::string TrimText(const char* text) {
     return value.substr(first, last - first + 1);
 }
 
+#ifdef CONFIG_KOREAN_WEB_WAKE_TEST
+esp_err_t KoreanWakeTestHandler(httpd_req_t* req) {
+    extern const unsigned char start[] asm("_binary_ko_wake_test_html_start");
+    extern const unsigned char end[] asm("_binary_ko_wake_test_html_end");
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, reinterpret_cast<const char*>(start), end - start);
+}
+#endif
+
 }  // namespace
 
 TextChatServer& TextChatServer::GetInstance() {
@@ -727,6 +737,20 @@ bool TextChatServer::Start(uint16_t port) {
         ESP_LOGE(TAG, "Failed to register text chat handlers");
         return false;
     }
+
+#ifdef CONFIG_KOREAN_WEB_WAKE_TEST
+    const httpd_uri_t korean_wake_test_uri = {
+        .uri = "/ko-wake-test",
+        .method = HTTP_GET,
+        .handler = KoreanWakeTestHandler,
+        .user_ctx = nullptr,
+    };
+    if (httpd_register_uri_handler(server, &korean_wake_test_uri) != ESP_OK) {
+        httpd_stop(server);
+        ESP_LOGE(TAG, "Failed to register Korean browser wake test");
+        return false;
+    }
+#endif
 
     {
         std::lock_guard broadcast_lock(broadcast_mutex_);

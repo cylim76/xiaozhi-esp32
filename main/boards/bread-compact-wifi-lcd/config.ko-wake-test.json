@@ -1,0 +1,16 @@
+{
+    "type": "bread-compact-wifi-lcd",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "bread-compact-wifi-lcd-ko-wake-test",
+            "default_wake_words": ["nihaoxiaozhi", "hiesp"],
+            "sdkconfig_append": [
+                "CONFIG_LCD_ST7789_240X320=y",
+                "CONFIG_HTTPD_WS_SUPPORT=y",
+                "CONFIG_SR_MN_CN_MULTINET7_QUANT=y",
+                "CONFIG_KOREAN_WEB_WAKE_TEST=y"
+            ]
+        }
+    ]
+}

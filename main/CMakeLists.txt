@@ -1203,6 +1203,9 @@ if(CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD)
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA esp_http_server)
     # pinyin-pro 3.29.5, MIT. Keep conversion on the local page, including offline.
     list(APPEND CHAT_ASSETS "boards/bread-compact-wifi-lcd/vendor/wake_pinyin.js")
+    if(CONFIG_KOREAN_WEB_WAKE_TEST)
+        list(APPEND CHAT_ASSETS "boards/bread-compact-wifi-lcd/korean_test/ko_wake_test.html")
+    endif()
 endif()
 idf_component_register(SRCS ${SOURCES}
                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS} ${CHAT_ASSETS}
