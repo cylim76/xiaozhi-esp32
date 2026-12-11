@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     created INTEGER NOT NULL, phrase TEXT, model BLOB, report TEXT
 );
 """
+CLIENT_SOCKET_TIMEOUT = 15
 
 
 def digest(value):
@@ -163,6 +164,7 @@ class Handler(BaseHTTPRequestHandler):
             job_id, state, new = job
             if new:
                 self.server.worker.submit(self.server.store.run_job, job_id, name)
+            print(f"Wake model submit accepted: {state}; {'new job' if new else 'existing job'}", flush=True)
             self.respond(202 if state == "running" else 200, {"id": job_id, "state": state})
         except (TypeError, ValueError) as error:
             self.respond(400, {"error": str(error)})
@@ -202,7 +204,7 @@ class WakeModelServer(ThreadingHTTPServer):
 
     def get_request(self):
         connection, address = super().get_request()
-        connection.settimeout(6)
+        connection.settimeout(CLIENT_SOCKET_TIMEOUT)
         return connection, address
 
     def process_request(self, request, client_address):
@@ -217,6 +219,14 @@ class WakeModelServer(ThreadingHTTPServer):
 
     def process_request_thread(self, request, client_address):
         try:
+            if isinstance(request, ssl.SSLSocket):
+                try:
+                    request.do_handshake()
+                except (ssl.SSLError, TimeoutError, ConnectionError) as error:
+                    print(f"Wake API TLS handshake failed: {getattr(error, 'reason', None) or type(error).__name__}",
+                          flush=True)
+                    self.shutdown_request(request)
+                    return
             super().process_request_thread(request, client_address)
         finally:
             self.connections.release()
