@@ -13,6 +13,7 @@ usage() {
     cat <<'EOF'
 bash deploymcp.sh ko-wake install
 bash deploymcp.sh ko-wake install --tls FULLCHAIN.pem PRIVKEY.pem [PORT]
+bash deploymcp.sh ko-wake public-ip PUBLIC_IPV4 [HTTPS_PORT]
 bash deploymcp.sh ko-wake tls-sync FULLCHAIN.pem PRIVKEY.pem
 bash deploymcp.sh ko-wake pair-code
 bash deploymcp.sh ko-wake status
@@ -41,7 +42,7 @@ install_service() {
     if [[ ${1:-} == --tls && ( $# == 3 || $# == 4 ) ]]; then
         bind=0.0.0.0
         port=${4:-443}
-        [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || die '端口号无效。'
+        [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || die 'HTTPS 端口号无效。'
         tls=" --cert $config/fullchain.pem --key $config/privkey.pem"
         if (( port < 1024 )); then capabilities=CAP_NET_BIND_SERVICE; fi
     elif (( $# > 0 )); then
@@ -117,6 +118,73 @@ PY
     die "启动验证失败。请查看 journalctl -u $service。"
 }
 
+install_public_ip() {
+    (( $# >= 1 && $# <= 2 )) || die '请提供公网 IPv4 地址，可选填 HTTPS 端口。'
+    local ip=$1 port=${2:-443}
+    [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 && port != 80 )) || die 'HTTPS 端口号无效，或与证书验证端口冲突。'
+    python3 - "$ip" <<'PY' || die '请输入可公开访问的 IPv4 地址。'
+import ipaddress
+import sys
+
+sys.exit(0 if ipaddress.IPv4Address(sys.argv[1]).is_global else 1)
+PY
+    local acme=/opt/xiaozhi-ko-wake-acme
+    local acme_config=/etc/xiaozhi-ko-wake-acme
+    local acme_work=/var/lib/xiaozhi-ko-wake-acme
+    local acme_logs=/var/log/xiaozhi-ko-wake-acme
+    local certbot=$acme/.venv/bin/certbot
+    local cert_name=xiaozhi-ko-wake-ip
+    local lineage=$acme_config/live/$cert_name
+    local renewal=xiaozhi-ko-wake-renew
+
+    install -d -m 0700 "$acme" "$acme_config" "$acme_work" "$acme_logs"
+    if [[ ! -x $certbot ]]; then
+        python3 -m venv "$acme/.venv"
+        "$acme/.venv/bin/python" -m pip --disable-pip-version-check --timeout 20 install 'certbot>=5.4,<6'
+    fi
+    "$certbot" certonly --config-dir "$acme_config" --work-dir "$acme_work" --logs-dir "$acme_logs" \
+        --standalone --preferred-profile shortlived --ip-address "$ip" --cert-name "$cert_name" \
+        --keep-until-expiring --non-interactive --agree-tos --register-unsafely-without-email
+    install_service --tls "$lineage/fullchain.pem" "$lineage/privkey.pem" "$port"
+
+    cat > "$acme/reload.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+bash /opt/xiaozhi-ko-wake/ko_wake_admin.sh tls-sync \
+    "$RENEWED_LINEAGE/fullchain.pem" "$RENEWED_LINEAGE/privkey.pem"
+EOF
+    chmod 0700 "$acme/reload.sh"
+    cat > "/etc/systemd/system/$renewal.service" <<EOF
+[Unit]
+Description=Renew the XiaoZhi Korean wake API certificate
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$certbot renew --cert-name $cert_name --config-dir $acme_config --work-dir $acme_work --logs-dir $acme_logs --non-interactive --deploy-hook $acme/reload.sh
+EOF
+    cat > "/etc/systemd/system/$renewal.timer" <<EOF
+[Unit]
+Description=Check the XiaoZhi Korean wake certificate twice a day
+
+[Timer]
+OnCalendar=*-*-* 01,13:00:00
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl daemon-reload
+    systemctl enable --now "$renewal.timer"
+    if (( port == 443 )); then
+        printf 'HTTPS 地址 https://%s\n' "$ip"
+    else
+        printf 'HTTPS 地址 https://%s:%s\n' "$ip" "$port"
+    fi
+}
+
 command=${1:-help}
 if [[ $command == help || $command == --help ]]; then usage; exit 0; fi
 [[ $EUID == 0 ]] || die '请使用 root 或 sudo 运行。'
@@ -125,6 +193,7 @@ exec 9>/run/lock/xiaozhi-ko-wake.lock
 flock -x 9
 case $command in
     install) install_service "$@" ;;
+    public-ip) install_public_ip "$@" ;;
     tls-sync)
         (( $# == 2 )) || die 'tls-sync 需要证书和私钥两个路径。'
         copy_tls "$1" "$2"

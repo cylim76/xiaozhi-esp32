@@ -22,6 +22,12 @@ sudo bash deploymcp.sh ko-wake pair-code
 
 安装后的管理命令也可直接从 `/opt/xiaozhi-ko-wake/ko_wake_admin.sh` 运行。例如 `sudo bash /opt/xiaozhi-ko-wake/ko_wake_admin.sh pair-code`。
 
+只有公网 IPv4 时，可用下列命令申请 Let's Encrypt IP 证书并启用自动续期。请先放通 TCP 80 和所选 HTTPS 端口，80 用于签发和续期的 HTTP 验证。使用非 443 端口时，机器人设置里的 HTTPS 地址要带端口。将示例 IP 替换成自己的公网地址。
+
+```bash
+sudo bash deploymcp.sh ko-wake public-ip 203.0.113.10 8443
+```
+
 在机器人网页勾选并保存「韩语唤醒」，选「韩语 → 自定义」，展开「模型服务」。填 HTTPS 地址和 8 位配对码。码在 5 分钟内有效，每台机器人使用一个新码。配对后，输入实际要说的完整韩语短语，生成、试说成功再保存。模型生成时会尽量排除测试中选取的近音样本，实际环境中的识别效果以机器人试说为准。
 
 一台服务器只安装一份搜索程序和 Python 虚拟环境。每个小智智能体各有一个 `xiaozhi-mcp@实例名.service` 和独立的接入点、OpenAI Key、模型。办公室和家里可以分别使用 `office` 与 `home`。同一智能体下的多台机器人共用该实例。
