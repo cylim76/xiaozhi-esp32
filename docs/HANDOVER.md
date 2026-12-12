@@ -1,0 +1,7 @@
+# 机器人接手指南
+
+1. 本 repo 是 ESP32-S3 小智机器人固件，网关是独立的 ESP32-C6 项目。先读 [AGENTS](../AGENTS.md)、[README](../README.md)、[STATUS](STATUS.md) 和 [INDEX](INDEX.md)。
+2. 核对工作树和远端，按 [Cloud 初始化](CLOUD_ENVIRONMENT.md) 检查两仓和 SDK。机器人用 6.1 系，网关用 5.5.4。配置改动按板型隔离，保留未经授权的改动和硬件状态。
+3. 先验证脚本/宿主测试，再编 `bread-compact-wifi-lcd`。网络、显示、唤醒与控制的关键约束见 [DECISIONS](DECISIONS.md)，历史坑见 [TROUBLESHOOTING](TROUBLESHOOTING.md)。
+4. 调用网关时以两仓 API 为准。线程/任务、NVS、OTA 标识、引脚、Zigbee 实机映射不能随意改。端到端记录用精确 SHA，不把接单、红外发送或编译误当实际动作。
+5. 当前优先做 [ROADMAP](ROADMAP.md) 里已授权的验证。能访问的会话、源码及 CI 已交叉核对；较早对话工具输出、当时失败日志及用户现场记录并非完整可取。缺口应从 Git 或经授权的现场实测补齐。

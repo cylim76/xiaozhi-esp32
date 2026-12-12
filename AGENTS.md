@@ -1,5 +1,15 @@
 # AGENTS.md
 
+## 新会话与维护
+
+首次进入依次读本文件、[README](README.md)、[STATUS](docs/STATUS.md)、[HANDOVER](docs/HANDOVER.md)、[INDEX](docs/INDEX.md)，随后只读本任务相关资料。先检查两个仓库 URL、工作树和远端 main。使用 [Cloud 初始化流程](docs/CLOUD_ENVIRONMENT.md)；只快进干净且未分叉的本地 main。保留用户修改、独立分支和本地提交。分叉、异常或缺少必要权限时报告；不擅自 stash、reset、rebase 或强制推送。
+
+- 功能改动后按实际变化更新 STATUS、CHANGELOG、ROADMAP 和对应功能文档。可复用的问题写入 TROUBLESHOOTING，注明原因、解决办法与验证层级；重要方案取舍更新 DECISIONS。
+- 硬件、接口和架构变化同步对应文档；工具链和依赖变化同步开发与 Cloud 文档。交接前更新 STATUS 和必要的 HANDOVER。只改确实发生变化的文档，标明历史方案状态，用源码和 Git 核实文档。
+- 围绕任务使用独立功能分支或隔离工作树。提交只包含相关改动。涉及两个仓库时分别提交，写明对应提交和接口兼容性。以小范围检查开始，之后按影响范围编译；报告软件、模拟和实机各自结论。
+- 项目知识默认中文，源码标识与命令保留原文。禁止提交私人聊天、凭据、真实设备地址、公司资料、编译缓存和未经授权的固件。推送、合并、发 Release、部署和实体操作分别以当次授权为准。
+- 云端可读取源码、编译、运行测试并生成本地可下载文件。实际配网、串口、扬声器、射频、红外和实体烧录在本地由授权操作者验证。生产部署另行授权。
+
 ## Project
 
 XiaoZhi is an ESP-IDF C/C++ voice-assistant firmware supporting many chips, boards, displays, audio devices, and network transports. A build selects exactly one board implementation.

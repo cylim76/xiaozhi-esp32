@@ -2,6 +2,12 @@
 
 (English | [中文](README_zh.md) | [日本語](README_ja.md))
 
+## 本分支的开发入口
+
+本仓库维护小智 AI 机器人固件，常用开发目标为 `bread-compact-wifi-lcd`（ESP32-S3）。机器人负责语音、局域网网页聊天及云端智能体连接，通过局域网 API 与独立的 [lightctl-esp32 网关](https://github.com/cylim76/lightctl-esp32) 协作。
+
+从 [当前状态](docs/STATUS.md)、[接手指南](docs/HANDOVER.md) 与 [文档索引](docs/INDEX.md) 开始。构建入口是 `python scripts/build.py bread-compact-wifi-lcd --name bread-compact-wifi-lcd`，先按 [开发说明](docs/DEVELOPMENT.md) 激活 ESP-IDF 6.x。固件下载与烧录见 [firmware](firmware/README.md)。
+
 ## Introduction
 
 👉 [Human: Give AI a camera vs AI: Instantly finds out the owner hasn't washed hair for three days【bilibili】](https://www.bilibili.com/video/BV1bpjgzKEhd/)
