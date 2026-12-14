@@ -1,0 +1,5 @@
+# 固件、烧录、部署
+
+- 机器人通常从 [指定板型构建](DEVELOPMENT.md)。单独记录板型、Flash/PSRAM、精确源码 SHA、SDK 版本、烧录地址与 ZIP SHA-256；下载和烧录见 [firmware](../firmware/README.md)。全量 merged image 会覆盖区段中的已有配置。烧录前确认串口、目标板和备份。
+- OTA 与发布约束见 [OTA 中文文档](ota_zh.md) 和 [发布指南](releasing.md)。板型身份、分区表和固件包必须一致，不混刷网关或其他板型。
+- MCP 部署与备份恢复操作见 [服务目录说明](../deploy_mcp_service/README.md)。服务和模型持久数据按部署环境的授权及备份流程处理，GitHub 只保留源代码及公开文档。运行测试前避免对真实服务或个人设备下发命令。
