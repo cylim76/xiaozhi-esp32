@@ -609,6 +609,22 @@ bool AfeAudioEngine::StartKoreanWakeTrial(std::span<const uint8_t> model) {
            IsWakeWordDetectionEnabled() && korean_wake_word_->StartTrial(model);
 }
 
+bool AfeAudioEngine::StartKoreanWakeCapture() {
+    std::lock_guard lock(wake_setup_mutex_);
+    return EffectiveWakeLanguage() != WakeLanguageMode::Chinese && wake_setup_.trial == 0 &&
+           IsWakeWordDetectionEnabled() && korean_wake_word_->StartCapture();
+}
+
+bool AfeAudioEngine::ReadKoreanWakeSample(std::span<uint8_t> sample) const {
+    return korean_wake_word_ && korean_wake_word_->ReadSample(sample);
+}
+
+void AfeAudioEngine::ClearKoreanWakeTrial() {
+    if (korean_wake_word_) {
+        korean_wake_word_->ClearTrial();
+    }
+}
+
 KoreanWakeTrialResult AfeAudioEngine::GetKoreanWakeTrialResult() const {
     return korean_wake_word_ ? korean_wake_word_->GetTrialResult() : KoreanWakeTrialResult::None;
 }

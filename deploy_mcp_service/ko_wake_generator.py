@@ -45,6 +45,11 @@ async def synthesize(phrase, voice, rate, pitch, capacity):
 
 
 async def fetch_sample(edge_tts, phrase, voice, rate, pitch):
+    audio = await fetch_tts_audio(edge_tts, phrase, voice, rate, pitch)
+    return await asyncio.to_thread(decode, audio)
+
+
+async def fetch_tts_audio(edge_tts, phrase, voice, rate, pitch):
     request = edge_tts.Communicate(phrase, voice, rate=rate, pitch=pitch, connect_timeout=8, receive_timeout=10)
     data = bytearray()
     async with asyncio.timeout(20):
@@ -55,7 +60,18 @@ async def fetch_sample(edge_tts, phrase, voice, rate, pitch):
                     raise ValueError("Unexpectedly large TTS sample")
     if not data:
         raise ValueError("TTS did not return audio")
-    return await asyncio.to_thread(decode, bytes(data))
+    return bytes(data)
+
+
+async def preview_audio(name):
+    import edge_tts
+    from edge_tts.exceptions import EdgeTTSException
+
+    try:
+        async with asyncio.timeout(8):
+            return await fetch_tts_audio(edge_tts, validate_name(name), VOICES[0], "+0%", "+0Hz")
+    except EdgeTTSException as error:
+        raise OSError("Korean preview audio unavailable") from error
 
 
 def decode(audio):

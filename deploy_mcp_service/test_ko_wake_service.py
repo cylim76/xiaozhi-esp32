@@ -58,3 +58,13 @@ class KoreanWakeStoreTest(unittest.TestCase):
         next_job, status, is_new = self.store.create_job(device, "보리")
         self.assertNotEqual(job, next_job)
         self.assertEqual((status, is_new), ("running", True))
+
+    @patch("ko_wake_service.generate", new_callable=AsyncMock)
+    def test_completed_jobs_do_not_limit_subsequent_generation(self, generate):
+        generate.side_effect = lambda name: (name, b"KWT2-test-packet", {})
+        device = self.pair()
+        for name in ("보라", "푸른고래", "산들바람", "고슴도치", "아침햇살", "별사탕", "숯불고기"):
+            with self.subTest(name=name):
+                job, status, is_new = self.store.create_job(device, name)
+                self.assertEqual((status, is_new), ("running", True))
+                self.store.run_job(job, name)

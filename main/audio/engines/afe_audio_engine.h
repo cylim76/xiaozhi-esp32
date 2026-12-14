@@ -52,6 +52,9 @@ public:
 #ifdef CONFIG_BILINGUAL_WAKE_WORD
     const char* ConfigureKoreanWake(std::string_view name, std::span<const uint8_t> model, bool custom) override;
     bool StartKoreanWakeTrial(std::span<const uint8_t> model) override;
+    bool StartKoreanWakeCapture() override;
+    bool ReadKoreanWakeSample(std::span<uint8_t> sample) const override;
+    void ClearKoreanWakeTrial() override;
     KoreanWakeTrialResult GetKoreanWakeTrialResult() const override;
 #endif
     void EncodeWakeWordData() override;

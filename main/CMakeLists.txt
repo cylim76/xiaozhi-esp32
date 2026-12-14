@@ -1209,7 +1209,9 @@ if(CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD)
 endif()
 if(CONFIG_BILINGUAL_WAKE_WORD)
     list(APPEND SOURCES "audio/wake_words/korean_wake_word.cc" "audio/wake_words/korean_wake_template.cc")
-    list(APPEND WAKE_ASSETS "audio/wake_words/models/openclaw_wake_word.tflite")
+    list(APPEND WAKE_ASSETS
+         "audio/wake_words/models/openclaw_wake_word.tflite"
+         "audio/wake_words/korean_wake_reply.ogg")
 endif()
 idf_component_register(SRCS ${SOURCES}
                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS} ${CHAT_ASSETS} ${WAKE_ASSETS}

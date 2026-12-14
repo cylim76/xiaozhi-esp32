@@ -16,7 +16,7 @@
 
 enum class WakeSetupAction { Status, Start, Listen, Save, Cancel, Default, Custom, SetLanguage };
 enum class WakeLanguageMode { Chinese, Korean, Bilingual };
-enum class KoreanWakeTrialResult { None, Listening, Matched, TimedOut };
+enum class KoreanWakeTrialResult { None, Listening, Matched, Recorded, NoSpeech, TimedOut };
 
 struct WakeSetupStatus {
     bool available = false;
@@ -63,6 +63,9 @@ public:
         return "当前固件没有韩语模型。";
     }
     virtual bool StartKoreanWakeTrial(std::span<const uint8_t>) { return false; }
+    virtual bool StartKoreanWakeCapture() { return false; }
+    virtual bool ReadKoreanWakeSample(std::span<uint8_t>) const { return false; }
+    virtual void ClearKoreanWakeTrial() {}
     virtual KoreanWakeTrialResult GetKoreanWakeTrialResult() const { return KoreanWakeTrialResult::None; }
 
     virtual void EncodeWakeWordData() = 0;

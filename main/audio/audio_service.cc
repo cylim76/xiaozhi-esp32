@@ -676,6 +676,20 @@ bool AudioService::StartKoreanWakeTrial(std::span<const uint8_t> model) {
     return audio_engine_initialized_ && audio_engine_->StartKoreanWakeTrial(model);
 }
 
+bool AudioService::StartKoreanWakeCapture() {
+    return audio_engine_initialized_ && audio_engine_->StartKoreanWakeCapture();
+}
+
+bool AudioService::ReadKoreanWakeSample(std::span<uint8_t> sample) const {
+    return audio_engine_initialized_ && audio_engine_->ReadKoreanWakeSample(sample);
+}
+
+void AudioService::ClearKoreanWakeTrial() {
+    if (audio_engine_initialized_) {
+        audio_engine_->ClearKoreanWakeTrial();
+    }
+}
+
 KoreanWakeTrialResult AudioService::GetKoreanWakeTrialResult() const {
     return audio_engine_initialized_ ? audio_engine_->GetKoreanWakeTrialResult() : KoreanWakeTrialResult::None;
 }

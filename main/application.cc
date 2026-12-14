@@ -15,6 +15,9 @@
 #include "system_info.h"
 #include "text_glyph_payload.h"
 #include "websocket_protocol.h"
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+#include "audio/wake_words/korean_wake_template.h"
+#endif
 
 #include <driver/gpio.h>
 #include <esp_log.h>
@@ -863,7 +866,7 @@ void Application::StopCurrentPlayback(bool enter_standby) {
     }
     text_input_active_ = false;
     pending_listening_start_ = false;
-    play_popup_on_listening_ = false;
+    wake_reply_ = WakeReply::None;
     aborted_ = true;
 
     auto state = GetDeviceState();
@@ -1135,14 +1138,25 @@ void Application::HandleWakeWordDetectedEvent() {
             ;
 
         if (state == kDeviceStateListening) {
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+            if (KoreanWakeTemplate::IsValidName(wake_word)) {
+                wake_reply_ = WakeReply::Korean;
+                StartListeningAudio();
+                return;
+            }
+#endif
             protocol_->SendStartListening(GetDefaultListeningMode());
             audio_service_.ResetDecoder();
             audio_service_.PlaySound(Lang::Sounds::OGG_POPUP);
             // Re-enable wake word detection as it was stopped by the detection itself
             audio_service_.EnableWakeWordDetection(!IsMicrophoneStandby());
         } else {
-            // Play popup sound and start listening again
-            play_popup_on_listening_ = true;
+            wake_reply_ = WakeReply::Popup;
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+            if (KoreanWakeTemplate::IsValidName(wake_word)) {
+                wake_reply_ = WakeReply::Korean;
+            }
+#endif
             SetListeningMode(GetDefaultListeningMode());
         }
     } else if (state == kDeviceStateActivating) {
@@ -1153,7 +1167,14 @@ void Application::HandleWakeWordDetectedEvent() {
 
 void Application::BeginWakeWordInvoke(const std::string& wake_word) {
     // Must run in the main task with the device in idle state
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+    // No wake-word audio is sent to the server for Korean wake words.
+    if (!KoreanWakeTemplate::IsValidName(wake_word)) {
+        audio_service_.EncodeWakeWord();
+    }
+#else
     audio_service_.EncodeWakeWord();
+#endif
 
     // Always pass through the connecting state, even if the audio channel is
     // already opened. ContinueWakeWordInvoke() rejects any other state, so
@@ -1196,6 +1217,14 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
     }
 
     ESP_LOGI(TAG, "Wake word detected: %s", wake_word.c_str());
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+    if (KoreanWakeTemplate::IsValidName(wake_word)) {
+        // The cloud may treat a wake word sent in a detect message as a user utterance.
+        wake_reply_ = WakeReply::Korean;
+        SetListeningMode(GetDefaultListeningMode());
+        return;
+    }
+#endif
 #if CONFIG_SEND_WAKE_WORD_DATA
     // Encode and send the wake word data to the server
     while (auto packet = audio_service_.PopWakeWordPacket()) {
@@ -1203,13 +1232,10 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
     }
     // Set the chat state to wake word detected
     protocol_->SendWakeWordDetected(wake_word);
-    SetListeningMode(GetDefaultListeningMode());
 #else
-    // Set flag to play popup sound after state changes to listening
-    // (PlaySound here would be cleared by ResetDecoder in EnableVoiceProcessing)
-    play_popup_on_listening_ = true;
-    SetListeningMode(GetDefaultListeningMode());
+    wake_reply_ = WakeReply::Popup;
 #endif
+    SetListeningMode(GetDefaultListeningMode());
 }
 
 void Application::HandleStateChangedEvent() {
@@ -1218,6 +1244,9 @@ void Application::HandleStateChangedEvent() {
     // Any state change invalidates a pending deferred listening start;
     // the Listening case below re-arms it when needed.
     pending_listening_start_ = false;
+    if (new_state != kDeviceStateListening) {
+        wake_reply_ = WakeReply::None;
+    }
 
     auto& board = Board::GetInstance();
     auto display = board.GetDisplay();
@@ -1262,7 +1291,7 @@ void Application::HandleStateChangedEvent() {
             }
 
             // Make sure the audio processor is running
-            if (play_popup_on_listening_ || !audio_service_.IsAudioProcessorRunning()) {
+            if (wake_reply_ != WakeReply::None || !audio_service_.IsAudioProcessorRunning()) {
                 // For auto mode, wait for the playback queue to drain before enabling
                 // voice processing. This prevents audio truncation when STOP arrives
                 // late due to network jitter. Instead of blocking the main loop here,
@@ -1384,9 +1413,26 @@ void Application::HideStartupWakeWordHint() {
 void Application::StartListeningAudio() {
     // Runs in the main loop, either directly from HandleStateChangedEvent or
     // deferred via MAIN_EVENT_PLAYBACK_DRAINED once the playback queue drains.
-    if (GetDeviceState() != kDeviceStateListening) {
+    if (GetDeviceState() != kDeviceStateListening || text_input_active_ || IsMicrophoneStandby()) {
         return;
     }
+
+#ifdef CONFIG_BILINGUAL_WAKE_WORD
+    if (wake_reply_ == WakeReply::Korean) {
+        extern const char reply_start[] asm("_binary_korean_wake_reply_ogg_start");
+        extern const char reply_end[] asm("_binary_korean_wake_reply_ogg_end");
+        wake_reply_ = WakeReply::None;
+        // Keep the microphone from feeding the spoken acknowledgement back into the session.
+        audio_service_.EnableVoiceProcessing(false);
+        audio_service_.EnableWakeWordDetection(false);
+        audio_service_.ResetDecoder();
+        audio_service_.PlaySound({reply_start, static_cast<size_t>(reply_end - reply_start)});
+        if (!audio_service_.IsPlaybackIdle()) {
+            pending_listening_start_ = true;
+            return;
+        }
+    }
+#endif
 
     // Send the start listening command
     protocol_->SendStartListening(listening_mode_);
@@ -1395,8 +1441,8 @@ void Application::StartListeningAudio() {
     ConfigureWakeWordForListening();
 
     // Play popup sound after ResetDecoder (in EnableVoiceProcessing) has been called
-    if (play_popup_on_listening_) {
-        play_popup_on_listening_ = false;
+    if (wake_reply_ == WakeReply::Popup) {
+        wake_reply_ = WakeReply::None;
         audio_service_.PlaySound(Lang::Sounds::OGG_POPUP);
     }
 }

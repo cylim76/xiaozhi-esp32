@@ -26,6 +26,9 @@ public:
     std::string CurrentWord() const;
     const char* Configure(std::string_view name, std::span<const uint8_t> packet, bool custom);
     bool StartTrial(std::span<const uint8_t> packet);
+    bool StartCapture();
+    bool ReadSample(std::span<uint8_t> sample) const;
+    void ClearTrial();
     KoreanWakeTrialResult GetTrialResult() const;
     bool TrialActive() const { return trial_active_.load(); }
     bool Ready() const { return ready_.load(); }
@@ -50,9 +53,11 @@ private:
     std::mutex config_mutex_;
     KoreanWakeTemplate custom_model_;
     std::unique_ptr<KoreanWakeTemplate> trial_model_;
+    KoreanWakeTemplate::Sample recorded_sample_{};
     std::atomic<bool> trial_active_{false};
     KoreanWakeTrialResult trial_result_ = KoreanWakeTrialResult::None;
     int64_t trial_deadline_us_ = 0;
+    bool trial_recording_ = false;
     std::string custom_name_;
     bool custom_enabled_ = false;
     bool reset_on_feed_ = false;
@@ -61,4 +66,6 @@ private:
 
     void LoadCustom();
     void ResetLocked();
+    void ClearTrialLocked();
+    bool BeginTrial(std::span<const uint8_t> packet, bool recording);
 };

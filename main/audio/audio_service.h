@@ -127,6 +127,9 @@ public:
                                       const std::string& word, const std::string& pinyin);
     const char* ConfigureKoreanWake(std::string_view name, std::span<const uint8_t> model, bool custom);
     bool StartKoreanWakeTrial(std::span<const uint8_t> model);
+    bool StartKoreanWakeCapture();
+    bool ReadKoreanWakeSample(std::span<uint8_t> sample) const;
+    void ClearKoreanWakeTrial();
     KoreanWakeTrialResult GetKoreanWakeTrialResult() const;
     bool IsVoiceDetected() const { return voice_detected_; }
     bool IsIdle();

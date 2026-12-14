@@ -15,7 +15,7 @@ import ssl
 from threading import BoundedSemaphore
 import time
 
-from ko_wake_generator import generate, validate_name
+from ko_wake_generator import generate, preview_audio, validate_name
 
 
 SCHEMA = """
@@ -87,8 +87,7 @@ class Store:
             if existing:
                 return existing[0], existing[1], False
             active = db.execute("SELECT 1 FROM jobs WHERE state='running'").fetchone()
-            recent = db.execute("SELECT count(*) FROM jobs WHERE device=? AND created>?", (device, now - 3600)).fetchone()[0]
-            if active or recent >= 6:
+            if active:
                 return None
             job = secrets.token_hex(16)
             db.execute("INSERT INTO jobs (id, device, name, state, created) VALUES (?, ?, ?, 'running', ?)",
@@ -177,7 +176,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts[:3] != ["", "v1", "jobs"] or len(parts) not in (4, 5):
             self.respond(404, {"error": "not_found"})
             return
-        if len(parts) == 5 and parts[4] != "model":
+        if len(parts) == 5 and parts[4] not in ("model", "preview"):
             self.respond(404, {"error": "not_found"})
             return
         device = self.require_device()
@@ -188,6 +187,19 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(404, {"error": "not_found"})
             return
         state, phrase, model = job
+        if len(parts) == 5 and parts[4] == "preview":
+            if state != "ready":
+                self.respond(409, {"error": "model_unavailable"})
+                return
+            try:
+                audio = asyncio.run(preview_audio(phrase))
+                if len(audio) > 32768:
+                    raise ValueError("Preview audio is too large")
+            except (OSError, ValueError):
+                self.respond(503, {"error": "preview_unavailable"})
+                return
+            self.respond(200, audio, "audio/mpeg")
+            return
         if len(parts) == 5:
             if state == "ready":
                 self.respond(200, model, "application/octet-stream")

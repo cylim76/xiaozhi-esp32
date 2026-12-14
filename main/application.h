@@ -165,8 +165,9 @@ private:
     bool pending_startup_wake_word_hint_ = false;
     bool aborted_ = false;
     bool assets_version_checked_ = false;
-    bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
-    bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
+    enum class WakeReply { None, Popup, Korean };
+    WakeReply wake_reply_ = WakeReply::None;
+    bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening
     bool text_input_active_ = false;  // Text request is waiting for a reply; keep microphone disabled
     std::atomic<bool> microphone_standby_{false};
     std::atomic<unsigned> critical_action_count_{0};

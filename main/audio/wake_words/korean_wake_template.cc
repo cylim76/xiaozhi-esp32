@@ -38,16 +38,59 @@ bool KoreanWakeTemplate::IsValidModel(std::span<const uint8_t> packet) {
            packet[5] == kFrames && packet[6] == kBands && packet[7] > 0 && packet[7] <= 40;
 }
 
+KoreanWakeTemplate::CalibrationResult KoreanWakeTemplate::MakeCalibratedModel(
+    std::span<const Sample, kCalibrationSamples> samples, std::span<uint8_t> packet) {
+    if (packet.size() != kModelBytes) {
+        return {};
+    }
+    CalibrationResult result;
+    // Each entry measures the pair that excludes the sample at that index.
+    result.distances = {Distance(samples[1], samples[2].data()), Distance(samples[0], samples[2].data()),
+                        Distance(samples[0], samples[1].data())};
+    const auto& [d12, d02, d01] = result.distances;
+    const auto distance = std::max({std::min(d02, d01), std::min(d12, d01), std::min(d12, d02)});
+    constexpr unsigned kMaxCutoff = 22;
+    if (distance + 2 > kMaxCutoff) {
+        const auto closest = std::min_element(result.distances.begin(), result.distances.end());
+        if (*closest + 2 <= kMaxCutoff) {
+            result.sample_to_retry = closest - result.distances.begin();
+        }
+        return result;
+    }
+    const uint8_t header[]{'K', 'W', 'T', '2', kTemplates, kFrames, kBands,
+                           static_cast<uint8_t>(std::max(12u, distance + 2))};
+    std::copy(std::begin(header), std::end(header), packet.begin());
+    // Fill the existing model format with the three locally captured templates.
+    for (size_t index = 0; index < kTemplates; ++index) {
+        const auto& sample = samples[index % samples.size()];
+        std::copy(sample.begin(), sample.end(), packet.begin() + sizeof(header) + index * sample.size());
+    }
+    result.ready = true;
+    return result;
+}
+
 void KoreanWakeTemplate::SetModel(std::span<const uint8_t> packet) {
     std::copy(packet.begin(), packet.end(), model_.begin());
     Reset();
 }
 
+void KoreanWakeTemplate::Clear() {
+    model_.fill(0);
+    frames_.fill({});
+    energy_.fill(0);
+    Reset();
+}
+
 void KoreanWakeTemplate::Reset() {
-    count_ = silence_ = 0;
+    count_ = silence_ = ambient_frames_ = 0;
     noise_floor_ = 30;
-    last_distance_ = 255;
+    last_distance_ = best_distance_ = 255;
+    peak_rms_ = candidates_ = 0;
     active_ = overflow_ = false;
+}
+
+KoreanWakeTemplate::TrialMetrics KoreanWakeTemplate::GetTrialMetrics() const {
+    return {noise_floor_, peak_rms_, candidates_, best_distance_, model_[7]};
 }
 
 KoreanWakeTemplate::Frame KoreanWakeTemplate::Normalize(std::span<const uint16_t, 40> features) {
@@ -75,7 +118,7 @@ KoreanWakeTemplate::Frame KoreanWakeTemplate::Normalize(std::span<const uint16_t
     return normalized;
 }
 
-unsigned KoreanWakeTemplate::Distance(const std::array<Frame, kFrames>& sample, const uint8_t* model) {
+unsigned KoreanWakeTemplate::Distance(const Sample& sample, const uint8_t* model) {
     constexpr unsigned unreachable = 1u << 30;
     std::array<unsigned, kFrames + 1> previous, current;
     previous.fill(unreachable);
@@ -85,7 +128,7 @@ unsigned KoreanWakeTemplate::Distance(const std::array<Frame, kFrames>& sample, 
         for (int j = std::max(0, i - 4); j < std::min<int>(kFrames, i + 5); ++j) {
             unsigned cost = 0;
             for (size_t band = 0; band < kBands; ++band) {
-                cost += std::abs(static_cast<int>(sample[i][band]) - model[j * kBands + band]);
+                cost += std::abs(static_cast<int>(sample[i * kBands + band]) - model[j * kBands + band]);
             }
             current[j + 1] = cost + std::min({previous[j], previous[j + 1], current[j]});
         }
@@ -95,12 +138,16 @@ unsigned KoreanWakeTemplate::Distance(const std::array<Frame, kFrames>& sample, 
     return (previous.back() + divisor / 2) / divisor;
 }
 
-bool KoreanWakeTemplate::Match() {
+bool KoreanWakeTemplate::FinishSample(Sample& sample, bool recording) const {
     if (overflow_ || count_ < 16) {
         return false;
     }
     const auto peak = *std::max_element(energy_.begin(), energy_.begin() + count_);
-    const auto cutoff = std::max(60u, (static_cast<unsigned>(peak) * 8 + 99) / 100);
+    if (recording && (peak < std::max(200u, noise_floor_ * 2) || peak >= 32000)) {
+        return false;
+    }
+    const auto ambient_cutoff = noise_floor_ + std::max(10u, noise_floor_ / 8);
+    const auto cutoff = std::max({60u, (static_cast<unsigned>(peak) * 8 + 99) / 100, ambient_cutoff});
     size_t start = 0;
     size_t end = count_ - 1;
     while (start < end && energy_[start] < cutoff) {
@@ -115,21 +162,49 @@ bool KoreanWakeTemplate::Match() {
         return false;
     }
 
-    std::array<Frame, kFrames> sampled;
     for (size_t index = 0; index < kFrames; ++index) {
-        sampled[index] = frames_[start + (index * (end - start) + (kFrames - 1) / 2) / (kFrames - 1)];
+        const auto& frame = frames_[start + (index * (end - start) + (kFrames - 1) / 2) / (kFrames - 1)];
+        std::copy(frame.begin(), frame.end(), sample.begin() + index * kBands);
     }
-    last_distance_ = 255;
-    for (size_t index = 0; index < kTemplates; ++index) {
-        last_distance_ = std::min(last_distance_, Distance(sampled, model_.data() + 8 + index * kFrames * kBands));
-    }
-    return last_distance_ <= model_[7];
+    return true;
 }
 
 bool KoreanWakeTemplate::Feed(std::span<const uint16_t, 40> features, unsigned rms) {
-    const bool speech = rms >= std::max(90u, noise_floor_ * 3);
+    Sample sample;
+    if (!Collect(features, rms, sample, false)) {
+        return false;
+    }
+    last_distance_ = 255;
+    for (size_t index = 0; index < kTemplates; ++index) {
+        last_distance_ = std::min(last_distance_, Distance(sample, model_.data() + 8 + index * sample.size()));
+    }
+    best_distance_ = std::min(best_distance_, last_distance_);
+    ++candidates_;
+    return last_distance_ <= model_[7];
+}
+
+bool KoreanWakeTemplate::Capture(std::span<const uint16_t, 40> features, unsigned rms, Sample& sample) {
+    return Collect(features, rms, sample, true);
+}
+
+bool KoreanWakeTemplate::Collect(std::span<const uint16_t, 40> features, unsigned rms, Sample& sample,
+                                 bool recording) {
+    rms = std::min(rms, 32768u);
+    peak_rms_ = std::max(peak_rms_, rms);
+    if (ambient_frames_ < kAmbientFrames) {
+        energy_[ambient_frames_++] = rms;
+        if (ambient_frames_ == kAmbientFrames) {
+            // A low percentile keeps a brief tap or an early syllable out of the ambient floor.
+            const auto low = energy_.begin() + kAmbientFrames / 4;
+            std::nth_element(energy_.begin(), low, energy_.begin() + kAmbientFrames);
+            noise_floor_ = std::max(20u, static_cast<unsigned>(*low));
+        }
+        return false;
+    }
+    const auto onset = std::max(90u, noise_floor_ + std::max(36u, noise_floor_ * 3 / 4));
+    const bool speech = rms >= onset;
     if (!active_ && !speech) {
-        noise_floor_ = (noise_floor_ * 15 + std::clamp(rms, 20u, 200u)) / 16;
+        noise_floor_ = (noise_floor_ * 15 + std::max(rms, 20u) + 8) / 16;
         if (count_ == 2) {
             frames_[0] = frames_[1];
             energy_[0] = energy_[1];
@@ -139,7 +214,7 @@ bool KoreanWakeTemplate::Feed(std::span<const uint16_t, 40> features, unsigned r
     active_ = active_ || speech;
     if (count_ < kMaxFrames) {
         frames_[count_] = Normalize(features);
-        energy_[count_] = std::min(rms, 32768u);
+        energy_[count_] = rms;
         ++count_;
     } else {
         overflow_ = true;
@@ -151,7 +226,7 @@ bool KoreanWakeTemplate::Feed(std::span<const uint16_t, 40> features, unsigned r
     if (silence_ < kSilenceFrames) {
         return false;
     }
-    const auto detected = Match();
+    const auto detected = FinishSample(sample, recording);
     count_ = silence_ = 0;
     active_ = overflow_ = false;
     return detected;

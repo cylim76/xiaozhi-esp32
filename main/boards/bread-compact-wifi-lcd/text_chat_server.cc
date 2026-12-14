@@ -90,6 +90,10 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
           <label>韩语唤醒词<input id="koreanWakePhrase" maxlength="9" placeholder="보리" lang="ko" autocomplete="off"></label>
           <div class="gateway-actions">
             <button id="generateKoreanWake" type="button">生成模型</button>
+            <button id="cancelKoreanGeneration" type="button" hidden>取消生成</button>
+            <button id="previewKoreanWake" type="button" hidden>试听</button>
+            <button id="calibrateKoreanWake" type="button">本地录三遍</button>
+            <button id="cancelKoreanCalibration" type="button" hidden>取消校准</button>
             <button id="tryKoreanWake" type="button" hidden>试说</button>
             <button id="saveKoreanWake" type="button" hidden>保存使用</button>
           </div>
@@ -97,10 +101,6 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
             <label>服务地址<input id="koreanApiUrl" maxlength="169" placeholder="https://"></label>
             <label>配对码<input id="koreanPairCode" type="password" inputmode="numeric" maxlength="8" autocomplete="off"></label>
             <button id="pairKoreanWake" type="button">配对</button>
-          </details>
-          <details><summary>导入测试模型</summary>
-            <label>模型文件<input id="koreanModelFile" type="file" accept=".kwt"></label>
-            <button id="importKoreanWake" type="button">导入</button>
           </details>
           <div id="koreanWakeResult" role="status" aria-live="polite"></div>
         </div>
@@ -386,17 +386,35 @@ const koreanPairCode = document.querySelector('#koreanPairCode');
 const koreanApiUrl = document.querySelector('#koreanApiUrl');
 const koreanForm = document.querySelector('#customKoreanForm');
 const generateKorean = document.querySelector('#generateKoreanWake');
+const cancelKoreanGeneration = document.querySelector('#cancelKoreanGeneration');
+const previewKorean = document.querySelector('#previewKoreanWake');
+const calibrateKorean = document.querySelector('#calibrateKoreanWake');
+const cancelKoreanCalibration = document.querySelector('#cancelKoreanCalibration');
 const tryKorean = document.querySelector('#tryKoreanWake');
 const saveKorean = document.querySelector('#saveKoreanWake');
 const pairKorean = document.querySelector('#pairKoreanWake');
-const importKorean = document.querySelector('#importKoreanWake');
 const defaultKorean = document.querySelector('#useDefaultKorean');
 let koreanPoll = 0;
+let koreanRequestVersion = 0;
 let koreanPaired = false;
+let koreanModelPhrase = '';
+let koreanPreview = {};
+const koreanPreviewAudio = new Audio();
+
+function disableKoreanActions(disabled) {
+    for (const button of [generateKorean, cancelKoreanGeneration, pairKorean, previewKorean, calibrateKorean,
+                          cancelKoreanCalibration, tryKorean, saveKorean]) {
+        button.disabled = disabled;
+    }
+}
+
 async function koreanWakeApi(action, fields = {}) {
+    const version = ++koreanRequestVersion;
     clearTimeout(koreanPoll);
     if (action) {
-        generateKorean.disabled = pairKorean.disabled = importKorean.disabled = true;
+        koreanPreviewAudio.pause();
+        window.speechSynthesis?.cancel();
+        disableKoreanActions(true);
     }
     try {
         const response = await fetch('/api/wake/korean', action ? {
@@ -405,22 +423,39 @@ async function koreanWakeApi(action, fields = {}) {
             body: JSON.stringify({action, ...fields})
         } : {cache: 'no-store'});
         const state = await response.json();
+        if (version !== koreanRequestVersion) return;
         if (!response.ok) throw new Error(state.error || '操作失败');
         koreanPaired = state.paired;
         document.querySelector('#koreanPairState').textContent = koreanPaired ? '模型服务 · 已配对' : '模型服务 · 未配对';
         if (!koreanApiUrl.value) koreanApiUrl.value = state.url || '';
-        const busy = ['busy', 'listening'].includes(state.state);
-        generateKorean.disabled = pairKorean.disabled = importKorean.disabled = busy;
-        tryKorean.hidden = !['ready', 'timeout', 'matched'].includes(state.state);
+        if (state.phrase) {
+            const inputPhrase = exactKoreanPhrase();
+            if (!inputPhrase || (state.has_draft && inputPhrase === koreanModelPhrase)) {
+                koreanPhrase.value = state.phrase;
+            }
+            if (state.has_draft) koreanModelPhrase = state.phrase;
+        }
+        const busy = ['busy', 'listening', 'recording'].includes(state.state);
+        const ready = ['ready', 'timeout', 'matched'].includes(state.state);
+        disableKoreanActions(busy);
+        cancelKoreanGeneration.hidden = !state.generating;
+        cancelKoreanGeneration.disabled = !state.generating;
+        previewKorean.hidden = tryKorean.hidden = !ready;
+        cancelKoreanCalibration.hidden = !['calibration_step', 'calibration_retry'].includes(state.state);
+        koreanPreview = { phrase: state.phrase, audio: state.preview };
+        calibrateKorean.textContent = state.recorded > 0 && state.recorded < 3
+            ? `录第 ${state.recorded + 1}/3 遍` : state.state === 'calibration_retry' ? '重录三遍' : '本地录三遍';
+        tryKorean.textContent = state.calibrated ? '试说校准词' : '试说';
         saveKorean.hidden = state.state !== 'matched';
-        const phrase = state.phrase && ['ready', 'listening', 'timeout', 'matched'].includes(state.state) ? '「' + state.phrase + '」 ' : '';
+        const phrase = state.has_draft && state.phrase ? '「' + state.phrase + '」 ' : '';
         koreanResult.textContent = phrase + state.message;
         if (busy) koreanPoll = setTimeout(() => koreanWakeApi(), 650);
         if (action === 'save' || action === 'default') sendWakeSetup('status');
         if (koreanPaired && state.state === 'idle') koreanPanel.open = false;
     } catch (error) {
+        if (version !== koreanRequestVersion) return;
         koreanResult.textContent = error.message;
-        generateKorean.disabled = pairKorean.disabled = importKorean.disabled = false;
+        disableKoreanActions(false);
     }
 }
 function refreshKoreanForm() {
@@ -444,21 +479,29 @@ generateKorean.onclick = () => {
     }
     koreanWakeApi('generate', {phrase: exactKoreanPhrase()});
 };
+cancelKoreanGeneration.onclick = () => koreanWakeApi('cancel_generate');
 tryKorean.onclick = () => koreanWakeApi('listen');
+calibrateKorean.onclick = () => koreanWakeApi('calibrate', {phrase: exactKoreanPhrase()});
+cancelKoreanCalibration.onclick = () => koreanWakeApi('cancel_calibration');
 saveKorean.onclick = () => koreanWakeApi('save');
 defaultKorean.onclick = () => koreanWakeApi('default');
-importKorean.onclick = async () => {
-    const file = document.querySelector('#koreanModelFile').files[0];
-    if (!file || file.size !== 2888) {
-        koreanResult.textContent = '请选择 2888 字节的韩语测试模型文件。';
+previewKorean.onclick = () => {
+    if (koreanPreview.audio) {
+        koreanPreviewAudio.src = '/api/wake/korean/preview';
+        koreanPreviewAudio.play().catch(() => { koreanResult.textContent = '试听播放失败，请重试。'; });
         return;
     }
-    try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        await koreanWakeApi('import', {phrase: exactKoreanPhrase(), model: btoa(String.fromCharCode(...bytes))});
-    } catch (error) {
-        koreanResult.textContent = error.message;
+    const speech = window.speechSynthesis;
+    const voice = speech?.getVoices().find(voice => /^ko(?:[-_]|$)/i.test(voice.lang));
+    if (!voice || !koreanPreview.phrase) {
+        koreanResult.textContent = '试听音频暂不可用，可以继续试说或校准。';
+        return;
     }
+    const utterance = new SpeechSynthesisUtterance(koreanPreview.phrase);
+    utterance.voice = voice;
+    utterance.lang = voice.lang;
+    speech.cancel();
+    speech.speak(utterance);
 };
 wakeInput.oninput = () => {
     const value = wakeInput.value.trim();
@@ -869,7 +912,7 @@ bool TextChatServer::Start(uint16_t port) {
     config.ctrl_port = 32771;
     config.max_open_sockets = kMaxSocketCount;
     config.stack_size = 6144;
-    config.max_uri_handlers = 10;
+    config.max_uri_handlers = 11;
 
     if (httpd_start(&server, &config) != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start text chat server");

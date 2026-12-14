@@ -165,11 +165,25 @@ std::string KoreanWakeWord::Feed(std::span<const int16_t> pcm) {
             const std::span<const uint16_t, kFeatureChannels> frame(features.values, kFeatureChannels);
             const auto now = esp_timer_get_time();
             if (trial_model_) {
-                const bool matched = now < trial_deadline_us_ && trial_model_->Feed(frame, rms);
-                if (matched || now >= trial_deadline_us_) {
-                    trial_result_ = matched ? KoreanWakeTrialResult::Matched : KoreanWakeTrialResult::TimedOut;
-                    ESP_LOGI(kTag, "CUSTOM_TRIAL %s distance=%u", matched ? "matched" : "timeout",
-                             trial_model_->LastDistance());
+                const bool accepted = now < trial_deadline_us_ &&
+                    (trial_recording_ ? trial_model_->Capture(frame, rms, recorded_sample_) : trial_model_->Feed(frame, rms));
+                if (accepted || now >= trial_deadline_us_) {
+                    const auto metrics = trial_model_->GetTrialMetrics();
+                    trial_result_ = KoreanWakeTrialResult::TimedOut;
+                    if (accepted) {
+                        trial_result_ = trial_recording_ ? KoreanWakeTrialResult::Recorded : KoreanWakeTrialResult::Matched;
+                    } else if (!trial_recording_ && metrics.candidates == 0) {
+                        trial_result_ = KoreanWakeTrialResult::NoSpeech;
+                    }
+                    if (trial_recording_) {
+                        ESP_LOGI(kTag, "CALIBRATION %s background=%u peak=%u", accepted ? "recorded" : "timeout",
+                                 metrics.background_rms, metrics.peak_rms);
+                    } else {
+                        ESP_LOGI(kTag, "CUSTOM_TRIAL %s background=%u peak=%u candidates=%u distance=%u cutoff=%u",
+                                 accepted ? "matched" : "timeout", metrics.background_rms, metrics.peak_rms,
+                                 metrics.candidates, metrics.best_distance, metrics.cutoff);
+                    }
+                    trial_model_->Clear();
                     trial_model_.reset();
                     trial_active_ = false;
                     ResetLocked();
@@ -224,27 +238,70 @@ std::string KoreanWakeWord::CurrentWord() const {
 }
 
 bool KoreanWakeWord::StartTrial(std::span<const uint8_t> packet) {
-    if (!KoreanWakeTemplate::IsValidModel(packet)) {
-        return false;
-    }
+    return KoreanWakeTemplate::IsValidModel(packet) && BeginTrial(packet, false);
+}
+
+bool KoreanWakeWord::StartCapture() {
+    return BeginTrial({}, true);
+}
+
+bool KoreanWakeWord::BeginTrial(std::span<const uint8_t> packet, bool recording) {
     auto trial = std::unique_ptr<KoreanWakeTemplate>(new (std::nothrow) KoreanWakeTemplate());
     if (!trial) {
         return false;
     }
-    trial->SetModel(packet);
+    if (!recording) {
+        trial->SetModel(packet);
+    }
     std::lock_guard lock(mutex_);
+    const auto now = esp_timer_get_time();
+    if (trial_model_ && now < trial_deadline_us_) {
+        return false;
+    }
+    ClearTrialLocked();
     trial_model_ = std::move(trial);
     trial_active_ = true;
+    trial_recording_ = recording;
     trial_result_ = KoreanWakeTrialResult::Listening;
-    trial_deadline_us_ = esp_timer_get_time() + 8'000'000;
+    trial_deadline_us_ = now + 8'000'000;
     reset_on_feed_ = true;
-    ESP_LOGI(kTag, "CUSTOM_TRIAL listening");
+    ESP_LOGI(kTag, "%s listening", recording ? "CALIBRATION" : "CUSTOM_TRIAL");
     return true;
+}
+
+bool KoreanWakeWord::ReadSample(std::span<uint8_t> sample) const {
+    std::lock_guard lock(mutex_);
+    if (trial_result_ != KoreanWakeTrialResult::Recorded || sample.size() != recorded_sample_.size()) {
+        return false;
+    }
+    std::copy(recorded_sample_.begin(), recorded_sample_.end(), sample.begin());
+    return true;
+}
+
+void KoreanWakeWord::ClearTrial() {
+    std::lock_guard lock(mutex_);
+    ClearTrialLocked();
+}
+
+void KoreanWakeWord::ClearTrialLocked() {
+    if (trial_model_) {
+        trial_model_->Clear();
+        trial_model_.reset();
+        reset_on_feed_ = true;
+    }
+    recorded_sample_.fill(0);
+    trial_active_ = false;
+    trial_recording_ = false;
+    trial_deadline_us_ = 0;
+    trial_result_ = KoreanWakeTrialResult::None;
 }
 
 KoreanWakeTrialResult KoreanWakeWord::GetTrialResult() const {
     std::lock_guard lock(mutex_);
     if (trial_result_ == KoreanWakeTrialResult::Listening && esp_timer_get_time() >= trial_deadline_us_) {
+        if (!trial_recording_ && trial_model_ && trial_model_->GetTrialMetrics().candidates == 0) {
+            return KoreanWakeTrialResult::NoSpeech;
+        }
         return KoreanWakeTrialResult::TimedOut;
     }
     return trial_result_;
@@ -319,9 +376,7 @@ const char* KoreanWakeWord::Configure(std::string_view name, std::span<const uin
     custom_model_.SetModel(std::span<const uint8_t>(record).subspan(kRecordPrefix, KoreanWakeTemplate::kModelBytes));
     custom_name_ = std::move(selected_name);
     custom_enabled_ = custom;
-    trial_model_.reset();
-    trial_active_ = false;
-    trial_result_ = KoreanWakeTrialResult::None;
+    ClearTrialLocked();
     reset_on_feed_ = true;
     ESP_LOGI(kTag, "CUSTOM_MODEL_SAVED active=%d word=%s", custom_enabled_, custom_name_.c_str());
     return nullptr;
