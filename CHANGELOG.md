@@ -4,6 +4,7 @@
 
 | 提交 | 变化 |
 |---|---|
+| [0c75f09](https://github.com/cylim76/xiaozhi-esp32/commit/0c75f09) | 韩语本地唤醒提示、在线模型试听、板上三遍校准、自动填词和取消在线生成。移除手动导入入口及模型服务的每小时次数上限。 |
 | [e6b43e7](https://github.com/cylim76/xiaozhi-esp32/commit/e6b43e76dbcae8fef761f59b0c0419360d6ca7be) | 韩语模型端点的慢 TLS 连接容错；之前的 f9580e0 使用设备兼容的 RSA 证书链 |
 | afe0dba / 8399389 | 韩语精确词设置、四实体按钮及中文/韩语/双语选择 |
 | 87ab48c | 统一小智 MCP 多智能体服务管理与部署流程 |
