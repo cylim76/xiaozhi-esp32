@@ -328,10 +328,12 @@ void LvglDisplay::ShowWifiProvisioning(const std::string& ssid, const std::strin
         return;
     }
 
+    const int width = lv_display_get_horizontal_resolution(display_);
+    const int height = lv_display_get_vertical_resolution(display_);
     constexpr int kMinQrSize = 36;
-    const bool horizontal = width_ >= 112 && width_ >= height_ + 48;
-    const int qr_size = std::min({width_ - (horizontal ? 80 : 8),
-                                  height_ - (horizontal ? 0 : 44), 132});
+    const bool horizontal = width >= 112 && width >= height + 48;
+    const int qr_size = std::min({width - (horizontal ? 80 : 8),
+                                  height - (horizontal ? 0 : 44), 132});
     if (qr_size < kMinQrSize) {
         return;
     }
@@ -349,7 +351,7 @@ void LvglDisplay::ShowWifiProvisioning(const std::string& ssid, const std::strin
     lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     auto label = lv_label_create(panel);
-    lv_obj_set_width(label, horizontal ? width_ - qr_size - 12 : width_ - 8);
+    lv_obj_set_width(label, horizontal ? width - qr_size - 12 : width - 8);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
     lv_label_set_text_fmt(label, "Wi-Fi\n%s", ssid.c_str());

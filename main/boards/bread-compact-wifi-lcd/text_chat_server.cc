@@ -9,6 +9,7 @@
 #include "board.h"
 #include "display/display.h"
 #include "light_gateway_controller.h"
+#include "robot_lcd_display.h"
 
 #include <esp_log.h>
 #include <cJSON.h>
@@ -47,9 +48,21 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
   <div class="settings-tabs" role="tablist" aria-label="设置">
     <button id="volumeTab" class="secondary" type="button" role="tab" aria-controls="volumePanel" aria-selected="true">音量</button>
     <button id="wakeTab" class="secondary" type="button" role="tab" aria-controls="wakePanel" aria-selected="false" tabindex="-1">唤醒</button>
+    <button id="displayTab" class="secondary" type="button" role="tab" aria-controls="displayPanel" aria-selected="false" tabindex="-1">显示</button>
     <button id="zigbeeTab" class="secondary" type="button" role="tab" aria-controls="zigbeePanel" aria-selected="false" tabindex="-1">Zigbee 网关</button>
   </div>
   <div id="volumePanel" class="gateway-grid" role="tabpanel" aria-labelledby="volumeTab"><div class="volume-row"><input id="volumeSlider" type="range" min="0" max="100" step="1" value="70" aria-label="扬声器音量" disabled><span id="volumeValue" class="volume-value">70%</span></div><div class="hint">0% 等同静音；调到大于 0% 会自动解除静音。</div>
+  </div>
+  <div id="displayPanel" class="gateway-grid" role="tabpanel" aria-labelledby="displayTab" hidden>
+    <label for="displayAngle">屏幕旋转角度（顺时针）</label>
+    <select id="displayAngle" disabled>
+      <option value="0">0°（默认）</option>
+      <option value="90">90°</option>
+      <option value="180">180°</option>
+      <option value="270">270°</option>
+    </select>
+    <div class="gateway-actions"><button id="displaySave" type="button" disabled>保存</button></div>
+    <span id="displayResult" class="hint" role="status"></span>
   </div>
   <div id="wakePanel" class="gateway-grid" role="tabpanel" aria-labelledby="wakeTab" hidden>
     <div id="legacyWakeSettings" hidden>
@@ -152,6 +165,16 @@ function setStopWorking(working){
     stopButton.setAttribute('aria-label',stopButton.title);
 }
 function receiveMessage(message){
+    if(message.type==='display_state'){
+        clearTimeout(displayTimer);
+        displaySupported=message.supported===true;
+        displayAngle.disabled=displaySave.disabled=!displaySupported;
+        if(displaySupported)displayAngle.value=String(message.degrees);
+        displayResult.textContent=message.error ? '设置失败：'+message.error
+            : !displaySupported ? '当前屏幕配置不支持旋转'
+            : (message.saved ? '已保存 ' : '当前角度 ') + message.degrees+'°';
+        return;
+    }
     if(message.type==='stop_state'){
         setStopWorking(message.working===true);
         if(typeof message.message==='string'&&message.message)add('system',message.message);
@@ -212,11 +235,43 @@ function connect(){
     ws=new WebSocket(`ws://${location.host}/ws`);
     ws.onopen=()=>{state.textContent='已连接';state.classList.add('online');state.classList.remove('offline');button.disabled=false;ws.send(JSON.stringify({type:'audio_state'}));ws.send(JSON.stringify({type:'microphone_state'}));ws.send(JSON.stringify({type:'wake_word_state'}));sendWakeSetup('status');ws.send(JSON.stringify({type:'stop_state'}))};
     ws.onclose=()=>{stopWakePolling();assistantReply=null;state.textContent='已断网';state.classList.remove('online');state.classList.add('offline');button.disabled=true;stopButton.disabled=true;standbyButton.disabled=true;muteButton.disabled=true;volumeSlider.disabled=true;setTimeout(connect,1500)};
+    ws.addEventListener('open',()=>{
+        if(displayTab.getAttribute('aria-selected')==='true')requestDisplayState();
+    });
+    ws.addEventListener('close',()=>{
+        clearTimeout(displayTimer);
+        displaySupported=false;
+        displayAngle.disabled=displaySave.disabled=true;
+        displayResult.textContent='连接断开，正在重连';
+    });
     ws.onerror=()=>ws.close();
     ws.onmessage=e=>{try{receiveMessage(JSON.parse(e.data))}catch{}};
 }
 async function gatewayApi(path,options){const r=await fetch(path,options),text=await r.text();let data;try{data=JSON.parse(text)}catch{data={error:text||`HTTP ${r.status}`}}if(!r.ok||data.ok===false)throw new Error(data.error||data.message||`HTTP ${r.status}`);return data}
 async function loadGateway(){try{const x=await gatewayApi('/api/gateway/config');document.querySelector('#gatewayUrl').value=x.base_url;gatewayResult.textContent=x.token_configured?'API 密钥已配置（不会回显）':'尚未配置 API 密钥'}catch(e){gatewayResult.textContent='读取失败：'+e.message}}
+const displayTab=document.querySelector('#displayTab');
+const displayAngle=document.querySelector('#displayAngle');
+const displaySave=document.querySelector('#displaySave');
+const displayResult=document.querySelector('#displayResult');
+let displaySupported=false;
+let displayTimer;
+function sendDisplayRequest(request, status){
+    if(!ws||ws.readyState!==1)return;
+    displayAngle.disabled=displaySave.disabled=true;
+    displayResult.textContent=status;
+    ws.send(JSON.stringify(request));
+    clearTimeout(displayTimer);
+    displayTimer=setTimeout(()=>{
+        displayAngle.disabled=displaySave.disabled=!displaySupported;
+        displayResult.textContent='未收到屏幕设置结果，请重新进入显示页签查询';
+    },6000);
+}
+function requestDisplayState(){
+    sendDisplayRequest({type:'display_state'},'读取屏幕设置…');
+}
+displaySave.onclick=()=>{
+    sendDisplayRequest({type:'set_display_rotation',degrees:Number(displayAngle.value)},'保存中…');
+};
 const settingsToggle = document.querySelector('#gatewayToggle');
 const settingsTabs = Array.from(gateway.querySelectorAll('[role="tab"]'));
 function selectSettingsTab(selectedTab) {
@@ -227,6 +282,7 @@ function selectSettingsTab(selectedTab) {
         document.getElementById(tab.getAttribute('aria-controls')).hidden = !selected;
     }
     if (selectedTab.id === 'wakeTab') sendWakeSetup('status');
+    if (selectedTab === displayTab) requestDisplayState();
 }
 settingsTabs.forEach((tab, index) => {
     tab.onclick = () => selectSettingsTab(tab);
@@ -250,6 +306,7 @@ settingsToggle.onclick = () => {
     if (!gateway.hidden) {
         loadGateway();
         sendWakeSetup('status');
+        if (displayTab.getAttribute('aria-selected') === 'true') requestDisplayState();
     }
 };
 const wakeMode = document.querySelector('#wakeSetupMode');
@@ -622,6 +679,26 @@ esp_err_t TextChatServer::WebSocketHandler(httpd_req_t* req) {
         cJSON_Delete(root);
         Application::GetInstance().Schedule(
             []() { TextChatServer::GetInstance().PublishAudioState(); });
+        return ESP_OK;
+    }
+
+    if (strcmp(type->valuestring, "display_state") == 0) {
+        cJSON_Delete(root);
+        Application::GetInstance().Schedule([]() { GetInstance().PublishDisplayState(); });
+        return ESP_OK;
+    }
+
+    if (strcmp(type->valuestring, "set_display_rotation") == 0) {
+        const cJSON* degrees = cJSON_GetObjectItem(root, "degrees");
+        if (!cJSON_IsNumber(degrees) || degrees->valuedouble != degrees->valueint ||
+            !RobotLcdDisplay::IsRotationAngle(degrees->valueint)) {
+            cJSON_Delete(root);
+            return ESP_ERR_INVALID_ARG;
+        }
+        const int rotation = degrees->valueint;
+        cJSON_Delete(root);
+        Application::GetInstance().Schedule(
+            [rotation]() { GetInstance().SetDisplayRotation(rotation); });
         return ESP_OK;
     }
 
@@ -1231,6 +1308,46 @@ void TextChatServer::PublishAudioState(const char* error) {
     }
 
     QueueBroadcast(json);
+}
+
+void TextChatServer::SetDisplayRotation(int degrees) {
+    if (display_ == nullptr || !display_->SupportsRotation()) {
+        PublishDisplayState(false, "当前屏幕配置不支持旋转");
+        return;
+    }
+    const auto error = display_->SaveRotation(degrees);
+    if (error == ESP_ERR_INVALID_STATE) {
+        PublishDisplayState(false, "配网结束后可调整屏幕方向");
+        return;
+    }
+    if (error != ESP_OK) {
+        ESP_LOGW("TextChat", "Display rotation could not be saved: %s", esp_err_to_name(error));
+        PublishDisplayState(false, "无法保存旋转角度");
+        return;
+    }
+    PublishDisplayState(true);
+}
+
+void TextChatServer::PublishDisplayState(bool saved, const char* error) {
+    cJSON* root = cJSON_CreateObject();
+    if (root == nullptr) {
+        return;
+    }
+    const bool supported = display_ != nullptr && display_->SupportsRotation();
+    cJSON_AddStringToObject(root, "type", "display_state");
+    cJSON_AddBoolToObject(root, "supported", supported);
+    if (supported) {
+        cJSON_AddNumberToObject(root, "degrees", display_->rotation_degrees());
+    }
+    cJSON_AddBoolToObject(root, "saved", saved);
+    if (error != nullptr) {
+        cJSON_AddStringToObject(root, "error", error);
+    }
+    char* json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (json != nullptr) {
+        QueueBroadcast(json);
+    }
 }
 
 void TextChatServer::PublishMicrophoneState(const char* error) {

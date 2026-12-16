@@ -1,23 +1,25 @@
 #include "wifi_board.h"
 #include "codecs/no_audio_codec.h"
-#include "display/lcd_display.h"
 #include "system_reset.h"
 #include "application.h"
 #include "button.h"
 #include "config.h"
 #include "light_gateway_controller.h"
-#ifdef CONFIG_ROBOT_CONTROL_BUTTONS
+#include "robot_lcd_display.h"
+#include "settings.h"
 #include "text_chat_server.h"
-#endif
 #include "mcp_server.h"
 #include "led/single_led.h"
 
-#include <esp_log.h>
 #include <driver/i2c_master.h>
+#include <esp_log.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <driver/spi_common.h>
+#include <nvs.h>
+
+#include <array>
 
 #if defined(LCD_TYPE_ILI9341_SERIAL)
 #include "esp_lcd_ili9341.h"
@@ -62,6 +64,82 @@ static const gc9a01_lcd_init_cmd_t gc9107_lcd_init_cmds[] = {
  
 #define TAG "CompactWifiBoardLCD"
 
+namespace {
+
+constexpr char kDisplaySettingsNamespace[] = "display";
+constexpr char kRotationKey[] = "rotation";
+
+}  // namespace
+
+bool RobotLcdDisplay::IsRotationAngle(int degrees) {
+    return degrees >= 0 && degrees <= 270 && degrees % 90 == 0;
+}
+
+bool RobotLcdDisplay::SupportsRotation() const {
+    // Cropped panels need calibrated offsets for each orientation.
+    return display_ != nullptr && DISPLAY_OFFSET_X == 0 && DISPLAY_OFFSET_Y == 0;
+}
+
+void RobotLcdDisplay::ApplyRotation(int degrees) {
+    // LVGL describes the panel orientation. Its 270-degree setting turns
+    // content clockwise by 90 degrees on a stationary panel.
+    static constexpr std::array rotations = {
+        LV_DISPLAY_ROTATION_0,
+        LV_DISPLAY_ROTATION_270,
+        LV_DISPLAY_ROTATION_180,
+        LV_DISPLAY_ROTATION_90,
+    };
+    lv_display_set_rotation(display_, rotations[degrees / 90]);
+    rotation_degrees_ = degrees;
+}
+
+void RobotLcdDisplay::RestoreRotation() {
+    if (!SupportsRotation()) {
+        return;
+    }
+    const int degrees = Settings(kDisplaySettingsNamespace).GetInt(kRotationKey);
+    if (degrees != 0 && IsRotationAngle(degrees)) {
+        DisplayLockGuard lock(this);
+        if (lock) {
+            ApplyRotation(degrees);
+        }
+    }
+}
+
+esp_err_t RobotLcdDisplay::SaveRotation(int degrees) {
+    if (!IsRotationAngle(degrees)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!SupportsRotation()) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    if (degrees == rotation_degrees_) {
+        return ESP_OK;
+    }
+
+    if (!Lock(250)) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (wifi_provisioning_panel_ != nullptr) {
+        Unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
+    nvs_handle_t nvs_handle;
+    esp_err_t error = nvs_open(kDisplaySettingsNamespace, NVS_READWRITE, &nvs_handle);
+    if (error == ESP_OK) {
+        error = nvs_set_i32(nvs_handle, kRotationKey, degrees);
+        if (error == ESP_OK) {
+            error = nvs_commit(nvs_handle);
+        }
+        nvs_close(nvs_handle);
+    }
+    if (error == ESP_OK) {
+        ApplyRotation(degrees);
+    }
+    Unlock();
+    return error;
+}
+
 class CompactWifiBoardLCD : public WifiBoard {
 private:
  
@@ -73,7 +151,7 @@ private:
     Button mic_mute_button_{ROBOT_MIC_MUTE_GPIO};
     bool volume_down_long_ = false;
 #endif
-    LcdDisplay* display_;
+    RobotLcdDisplay* display_;
 
     void InitializeSpi() {
         spi_bus_config_t buscfg = {};
@@ -128,8 +206,11 @@ private:
 #ifdef  LCD_TYPE_GC9A01_SERIAL
         panel_config.vendor_config = &gc9107_vendor_config;
 #endif
-        display_ = new SpiLcdDisplay(panel_io, panel,
-                                    DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
+        display_ = new RobotLcdDisplay(panel_io, panel, DISPLAY_WIDTH, DISPLAY_HEIGHT,
+                                       DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X,
+                                       DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
+        display_->RestoreRotation();
+        TextChatServer::GetInstance().SetDisplay(display_);
     }
 
     void InitializeButtons() {
