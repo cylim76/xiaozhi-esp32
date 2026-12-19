@@ -6,3 +6,30 @@
 - 浏览器测试能验证页面表单、路由与状态流程。韩语浏览器转写和试说不代表实体板载麦克风、模型或 TLS 通过。
 - 本轮通过四项韩语模型服务单测、网页流程模拟及板上模板匹配台架测试，并完成目标固件编译和刷入校验。Windows 的全量主机测试记录有 11 项错误和 57 项跳过，涉及临时目录、Git 测试环境和宿主 C++ 编译器。参见 [当前状态](STATUS.md) 的实体结果。
 - 实体清单：无屏语音报码；热点弹窗和 QR；Wi‑Fi 错密、换网、满 10 条和重启；中文三次结果及切回默认；韩语/双语离线唤醒与 TLS；LCD 旋转后的文本和扫码；机器人调用兼容版本网关时的实际反馈。记录板型、固件 SHA、环境、结果。
+
+## ST7789 与 CST836U 回归
+
+先按[开发说明](DEVELOPMENT.md)构建目标板，以取得托管组件。在仓库根目录运行下列 Linux 主机测试，使用宿主 C++20、CMake、Ninja 和 Node.js（Playwright 1.48 以上及 Chromium）。若使用 Playwright 自带的浏览器则省略 `CHROMIUM`。
+
+~~~sh
+cmake -S scripts/tests/robot_panel -B ../panel-native -G Ninja
+cmake --build ../panel-native -j4
+PANEL_SNAPSHOTS=1 ctest --test-dir ../panel-native --output-on-failure
+CHROMIUM=/usr/bin/chromium node scripts/tests/robot_panel/web.cjs
+~~~
+
+本分支用 LVGL 9.5.0 和内置 20 像素基础字库模拟四个方向。将构造的 CST836U 数据包送入实际解析函数和 LVGL 指针输入，验证三行分页、图标动作、超时收起、唤屏、双击与话筒待机。ZXing 解码四张屏幕网络页截图及由固件 QR 生成函数和浏览器画布渲染的网页二维码，均得到测试地址 `http://192.0.2.12/`。网页测试用模拟 WebSocket 验证 320、390、900 像素宽度布局、命令、状态回推、断线重连及保留待保存角度。更新 LVGL 后重点复查私有换行接口及 QR 符号命名。
+
+本次 Linux 主机测试 207 项通过。ESP-IDF 6.1.1、ESP32-S3、zh-CN、16 MB Flash 下完成以下构建，按 `flasher_args.json` 逐项比对合并镜像内的 5 个文件及偏移，三种均一致。
+
+| 构建 | 应用字节数 | 最小应用分区剩余 |
+|---|---:|---:|
+| `bread-compact-wifi-lcd` | 3,096,832 | 25% |
+| `bread-compact-wifi-lcd-touch` | 3,111,856 | 25% |
+| `bread-compact-wifi-lcd-zh-ko-wake-buttons-touch` | 3,375,664 | 18% |
+
+实机待测，按下列顺序记录结果。
+
+1. 只接 1–8 脚，核对界面与配套中文资源、网页调节、息屏再点亮、校时后自动夜间模式和重启恢复。
+2. 断电接齐[触控线](HARDWARE.md)，启动触控版。确认网页显示寄存器应答，每个方向都能点中齿轮、关闭、音量和亮度键。核对四角轴向、连点和松手。
+3. 屏幕与网页交替控制，复核停止、话筒待机、静音恢复、字幕翻页、长中文与实体按键。检查首击唤屏无误触、扫码进入本机网页，配网模式恢复配网二维码。

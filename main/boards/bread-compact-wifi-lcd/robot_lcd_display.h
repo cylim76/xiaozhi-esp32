@@ -2,6 +2,7 @@
 #define ROBOT_LCD_DISPLAY_H
 
 #include "display/lcd_display.h"
+#include "robot_panel.h"
 
 #include <esp_err.h>
 
@@ -14,10 +15,36 @@ public:
     int rotation_degrees() const { return rotation_degrees_; }
     void RestoreRotation();
     esp_err_t SaveRotation(int degrees);
+    void SetupUI() override;
+    void SetTheme(Theme* theme) override;
+    void SetPreviewImage(std::unique_ptr<LvglImage> image) override;
+    void SetChatMessage(const char* role, const char* content) override;
+    void RemoveChatMessage(const char* role, const char* content) override;
+    void ClearChatMessages() override;
+    void SetHideSubtitle(bool hide) override;
+    bool SetEmotion(const char* emotion) override;
+    void UpdateStatusBar(bool update_all = false) override;
+    void ShowWifiProvisioning(const std::string& ssid, const std::string& url) override;
+    bool HasPanel() const { return panel_.ready(); }
+    const PanelState& controls() const { return controls_; }
+    void RefreshControls();
+    const char* ApplyControl(PanelAction action, int value);
+    const char* touch_name() const { return touch_name_; }
 
 private:
     void ApplyRotation(int degrees);
     int rotation_degrees_ = 0;
+    void LayoutPanel();
+    void SetNight(bool night);
+    void SetSleep(bool sleep);
+    void SetAutomatic(bool enabled);
+    void InitTouch();
+    const char* touch_name_ = "固件未启用触控";
+    RobotPanel panel_;
+    PanelState controls_;
+    int64_t settle_until_ = 0;
+    bool check_fade_ = false;
+    int64_t network_until_ = 0;
 };
 
 #endif  // ROBOT_LCD_DISPLAY_H

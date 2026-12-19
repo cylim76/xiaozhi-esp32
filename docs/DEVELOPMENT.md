@@ -14,3 +14,16 @@ python scripts/build.py bread-compact-wifi-lcd --name bread-compact-wifi-lcd
 ~~~
 
 脚本生成的 ZIP 和 merged image 见 [发布指南](releasing.md) 与 [固件说明](../firmware/README.md)。韩语实验和构建命令见 [韩语测试文档](korean-wake-test.md)。实际发布、OTA、串口监视与烧录参见 [DEPLOYMENT](DEPLOYMENT.md)。
+
+## LCD 快捷设置
+
+以下命令按硬件与唤醒需求选一条。原版和原四键双语版支持新界面与网页，无需占用触控引脚。后两条启用 [独立 I²C 触控](HARDWARE.md)，沿用现有板型和分区。检查实际 `sdkconfig` 中的 `CONFIG_ROBOT_I2C_TOUCH`、`CONFIG_ROBOT_CONTROL_BUTTONS` 和 `CONFIG_BILINGUAL_WAKE_WORD`。
+
+~~~sh
+python scripts/build.py bread-compact-wifi-lcd --language zh-CN --name bread-compact-wifi-lcd
+python scripts/build.py bread-compact-wifi-lcd --language zh-CN -c config.zh-ko-wake-test.json --name bread-compact-wifi-lcd-zh-ko-wake-buttons-test
+python scripts/build.py bread-compact-wifi-lcd --language zh-CN -c config.touch.json --name bread-compact-wifi-lcd-touch
+python scripts/build.py bread-compact-wifi-lcd --language zh-CN -c config.touch.json --name bread-compact-wifi-lcd-zh-ko-wake-buttons-touch
+~~~
+
+触控配置文件在 [config.touch.json](../main/boards/bread-compact-wifi-lcd/config.touch.json)。刷入时确保字库资源与应用匹配。仅更新应用且沿用旧资源可能仍显示旧字号。主机模拟及实机清单见 [测试](TESTING.md)。

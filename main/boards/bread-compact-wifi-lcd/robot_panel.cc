@@ -1,0 +1,469 @@
+#include "robot_panel.h"
+
+#include <material_symbols.h>
+#include <src/misc/lv_text_private.h>
+
+#include <algorithm>
+#include <cstring>
+
+namespace {
+using A = PanelAction;
+constexpr int kHeader = 42;
+constexpr int kPadding = 8;
+constexpr int kGap = 6;
+constexpr int kMaxBytes = 4096;
+
+lv_obj_t* Box(lv_obj_t* parent) {
+    auto* obj = lv_obj_create(parent);
+    lv_obj_remove_style_all(obj);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+    return obj;
+}
+void Place(lv_obj_t* obj, int x, int y, int w, int h) {
+    lv_obj_set_size(obj, w, h);
+    lv_obj_set_pos(obj, x, y);
+}
+void Fill(lv_obj_t* obj, uint32_t rgb, lv_opa_t opacity = LV_OPA_COVER) {
+    lv_obj_set_style_bg_color(obj, lv_color_hex(rgb), 0);
+    lv_obj_set_style_bg_opa(obj, opacity, 0);
+}
+void Visible(lv_obj_t* obj, bool visible) { lv_obj_set_flag(obj, LV_OBJ_FLAG_HIDDEN, !visible); }
+lv_obj_t* Label(lv_obj_t* parent, const char* text, const lv_font_t* font = nullptr) {
+    auto* obj = lv_label_create(parent);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+    if (font)
+        lv_obj_set_style_text_font(obj, font, 0);
+    lv_label_set_text(obj, text);
+    lv_obj_center(obj);
+    return obj;
+}
+void Slide(void* obj, int32_t x) { lv_obj_set_x(static_cast<lv_obj_t*>(obj), x); }
+}  // namespace
+
+RobotPanel::~RobotPanel() {
+    if (timer_)
+        lv_timer_delete(timer_);
+    if (drawer_)
+        lv_anim_delete(drawer_, Slide);
+}
+
+lv_obj_t* RobotPanel::Button(lv_obj_t* parent, const char* symbol, A action) {
+    auto* key = Box(parent);
+    lv_obj_add_flag(key, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_radius(key, 8, 0);
+    lv_obj_set_style_opa(key, LV_OPA_60, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(key, Event, LV_EVENT_CLICKED, this);
+    if (symbol)
+        Label(key, symbol, icons_);
+    if (action != A::Count)
+        buttons_[static_cast<size_t>(action)] = key;
+    return key;
+}
+
+void RobotPanel::Create(lv_obj_t* screen, const lv_font_t* icons, Handler handler) {
+    icons_ = icons;
+    handler_ = handler;
+    face_ = Box(screen);
+    lv_obj_add_flag(face_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(face_, Event, LV_EVENT_DRAW_MAIN, this);
+    lv_obj_add_event_cb(face_, Event, LV_EVENT_DOUBLE_CLICKED, this);
+    subtitle_ = Box(screen);
+    lv_obj_add_flag(subtitle_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(subtitle_, Event, LV_EVENT_CLICKED, this);
+    caption_ = Label(subtitle_, "");
+    lv_obj_set_style_text_align(caption_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(caption_, 1, 0);
+    lv_label_set_long_mode(caption_, LV_LABEL_LONG_WRAP);
+    meter_ = Box(subtitle_);
+    gear_ = Button(screen, MATERIAL_SYMBOLS_SETTINGS, A::Count);
+    shade_ = Button(screen, nullptr, A::Count);
+    Fill(shade_, 0, LV_OPA_50);
+    lv_obj_set_style_radius(shade_, 0, 0);
+    lv_obj_set_size(shade_, lv_pct(100), lv_pct(100));
+    drawer_ = Box(shade_);
+    lv_obj_add_flag(drawer_, LV_OBJ_FLAG_CLICKABLE);
+    title_ = Label(drawer_, "");
+    lv_obj_align(title_, LV_ALIGN_TOP_LEFT, 10, 8);
+    Button(drawer_, MATERIAL_SYMBOLS_WIFI, A::Network);
+    Button(drawer_, MATERIAL_SYMBOLS_POWER_SETTINGS_NEW, A::Sleep);
+    close_ = Button(drawer_, MATERIAL_SYMBOLS_CLOSE, A::Count);
+    Button(drawer_, MATERIAL_SYMBOLS_STOP, A::Stop);
+    Button(drawer_, MATERIAL_SYMBOLS_MIC, A::Microphone);
+    Button(drawer_, MATERIAL_SYMBOLS_VOLUME_UP, A::Speaker);
+    auto* night = Button(drawer_, nullptr, A::Night);
+    moon_ = Box(night);
+    moon_cut_ = Box(night);
+    for (auto* circle : {moon_, moon_cut_}) {
+        lv_obj_set_size(circle, 22, 22);
+        lv_obj_set_style_radius(circle, LV_RADIUS_CIRCLE, 0);
+    }
+    lv_obj_center(moon_);
+    lv_obj_align(moon_cut_, LV_ALIGN_CENTER, 6, -5);
+    for (auto a : {A::VolumeDown, A::VolumeUp, A::Dim, A::Brighten}) {
+        Label(Button(drawer_, nullptr, a), a == A::VolumeDown || a == A::Dim ? "-" : "+");
+    }
+    symbols_[0] = Label(drawer_, MATERIAL_SYMBOLS_VOLUME_UP, icons_);
+    symbols_[1] = Label(drawer_, MATERIAL_SYMBOLS_BRIGHTNESS_6, icons_);
+    for (auto& value : readout_)
+        value = Label(drawer_, "");
+    network_ = Button(screen, nullptr, A::Count);
+    lv_obj_set_size(network_, lv_pct(100), lv_pct(100));
+    Fill(network_, 0xffffff);
+    lv_obj_set_style_text_color(network_, lv_color_black(), 0);
+    info_ = Label(network_, "");
+    lv_obj_set_style_text_align(info_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(info_, LV_LABEL_LONG_DOT);
+#if LV_USE_QRCODE
+    qr_ = lv_qrcode_create(network_);
+    lv_qrcode_set_light_color(qr_, lv_color_white());
+    lv_qrcode_set_dark_color(qr_, lv_color_black());
+    lv_qrcode_set_quiet_zone(qr_, true);
+    lv_obj_remove_flag(qr_, LV_OBJ_FLAG_CLICKABLE);
+#endif
+    // The wake layer consumes the first tap. No action underneath should fire.
+    auto* wake = Button(screen, nullptr, A::Wake);
+    lv_obj_set_size(wake, lv_pct(100), lv_pct(100));
+    Fill(wake, 0);
+    Visible(wake, false);
+    Visible(network_, false);
+    Visible(shade_, false);
+    timer_ = lv_timer_create(Animate, 150, this);
+}
+
+void RobotPanel::Layout(int width, int height) {
+    const auto* font = lv_obj_get_style_text_font(caption_, LV_PART_MAIN);
+    // Changing only the palette must preserve the drawer and the current page.
+    if (width == width_ && height == height_ && font == font_)
+        return;
+    font_ = font;
+    lv_font_glyph_dsc_t glyph{};
+    chinese_labels_ = lv_font_get_glyph_dsc(font, &glyph, U'快', 0) && !glyph.is_placeholder;
+    lv_label_set_text(title_, chinese_labels_ ? "快捷设置" : "Settings");
+    width_ = width;
+    height_ = height;
+    drawer_width_ = std::min(width, 248);
+    int w = drawer_width_;
+    Place(gear_, width - 44, 0, 44, kHeader);
+    CloseDrawer();
+    Place(drawer_, width - w, 0, w, height);
+    Place(Get(A::Network), w - 132, 0, 44, 44);
+    Place(Get(A::Sleep), w - 88, 0, 44, 44);
+    Place(close_, w - 44, 0, 44, 44);
+    const int key = (w - 2 * kPadding - 3 * kGap) / 4;
+    const int row = (height - 48 - 2 * kGap - kPadding) / 3;
+    int x = kPadding;
+    for (auto a : {A::Stop, A::Microphone, A::Speaker, A::Night}) {
+        Place(Get(a), x, 48, key, row);
+        x += key + kGap;
+    }
+    for (int i = 0; i < 2; ++i) {
+        const int y = 48 + (i + 1) * (row + kGap);
+        Place(Get(i ? A::Dim : A::VolumeDown), kPadding, y, key, row);
+        Place(Get(i ? A::Brighten : A::VolumeUp), w - kPadding - key, y, key, row);
+        lv_obj_align(symbols_[i], LV_ALIGN_LEFT_MID, w / 2 - 44, y + row / 2 - height / 2);
+        lv_obj_align(readout_[i], LV_ALIGN_LEFT_MID, w / 2 - 8, y + row / 2 - height / 2);
+    }
+    Theme();
+    Paginate();
+    if (state_.network)
+        ShowNetwork();
+}
+
+void RobotPanel::Theme() {
+    const bool dark = state_.night;
+    const auto key = dark ? 0x0c2519 : 0xe5eeea;
+    const auto selected = dark ? 0x195733 : 0xbaddd1;
+    Fill(drawer_, dark ? 0x031109 : 0xf9faf4);
+    lv_obj_set_style_text_color(drawer_, lv_color_hex(dark ? 0x91f6a6 : 0x173c40), 0);
+    for (auto a : {A::VolumeDown, A::VolumeUp, A::Dim, A::Brighten})
+        Fill(Get(a), key);
+    Fill(Get(A::Stop), dark ? 0x321c14 : 0xfae3db);
+    lv_obj_set_style_text_color(Get(A::Stop), lv_color_hex(dark ? 0xffb18b : 0xa53523), 0);
+    Fill(Get(A::Microphone), state_.muted_mic ? selected : key);
+    Fill(Get(A::Speaker), state_.volume == 0 ? selected : key);
+    Fill(Get(A::Night), dark ? selected : key);
+    Fill(moon_, dark ? 0x63f08f : 0x34626a);
+    Fill(moon_cut_, dark ? selected : key);
+    Fill(meter_, dark ? 0x63f08f : 0x116067);
+    lv_obj_invalidate(face_);
+}
+
+void RobotPanel::ShowNetwork() {
+    const bool connected = !state_.ip.empty();
+    std::string url = "http://" + state_.ip + "/";
+    const bool side = width_ > height_;
+    const int size = std::min(144, height_ - (side ? 12 : 130));
+    bool has_qr = false;
+#if LV_USE_QRCODE
+    lv_qrcode_set_size(qr_, size);
+    has_qr = connected && lv_qrcode_update(qr_, url.data(), url.size()) == LV_RESULT_OK;
+    lv_obj_align(qr_, side ? LV_ALIGN_LEFT_MID : LV_ALIGN_TOP_MID, side ? 4 : 0, side ? 0 : 8);
+    Visible(qr_, has_qr);
+#endif
+    const int shift = has_qr ? size + 8 : 0;
+    lv_obj_set_size(info_, width_ - 12 - (side ? shift : 0), height_ - 12 - (side ? 0 : shift));
+    lv_obj_align(info_, LV_ALIGN_CENTER, side ? shift / 2 : 0, side ? 0 : shift / 2);
+    if (connected) {
+        lv_label_set_text_fmt(info_, "%s\n%s\n%s", state_.ip.c_str(), state_.ssid.c_str(),
+                              chinese_labels_ ? "点击返回" : "Tap to return");
+    } else {
+        lv_label_set_text(info_,
+                          chinese_labels_ ? "Wi-Fi 未连接\n点击返回" : "Offline\nTap to return");
+    }
+}
+
+void RobotPanel::Sync(const PanelState& state) {
+    const auto& old = state_;
+    if (state.network && (!old.network || state.ip != old.ip || state.ssid != old.ssid)) {
+        state_.ip = state.ip;
+        state_.ssid = state.ssid;
+        ShowNetwork();
+    }
+    if (state.network || state.asleep)
+        CloseDrawer();
+    Visible(network_, state.network);
+    Visible(Get(A::Wake), state.asleep);
+    const bool repaint =
+        state.night != old.night || state.muted_mic != old.muted_mic || state.volume != old.volume;
+    if (state.volume != old.volume || !lv_label_get_text(readout_[0])[0]) {
+        const char* icon = state.volume ? MATERIAL_SYMBOLS_VOLUME_UP : MATERIAL_SYMBOLS_VOLUME_OFF;
+        lv_label_set_text(lv_obj_get_child(Get(A::Speaker), 0), icon);
+        lv_label_set_text(symbols_[0], icon);
+        lv_label_set_text_fmt(readout_[0], "%d%%", state.volume);
+    }
+    if (state.brightness != old.brightness || !lv_label_get_text(readout_[1])[0])
+        lv_label_set_text_fmt(readout_[1], "%d%%", state.brightness);
+    if (state.muted_mic != old.muted_mic)
+        lv_label_set_text(lv_obj_get_child(Get(A::Microphone), 0),
+                          state.muted_mic ? MATERIAL_SYMBOLS_MIC_OFF : MATERIAL_SYMBOLS_MIC);
+    if (state.listening != old.listening || state.speaking != old.speaking)
+        lv_obj_invalidate(face_);
+    state_ = state;
+    if (repaint)
+        Theme();
+}
+
+void RobotPanel::ToggleDrawer(bool open) {
+    if (!open && !drawer_open_)
+        return;
+    drawer_open_ = open;
+    lv_anim_delete(drawer_, Slide);
+    if (open) {
+        Visible(shade_, true);
+        active_time_ = lv_tick_get();
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, drawer_);
+    lv_anim_set_exec_cb(&a, Slide);
+    lv_anim_set_values(&a, open ? width_ : width_ - drawer_width_,
+                       open ? width_ - drawer_width_ : width_);
+    lv_anim_set_duration(&a, 175);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    if (!open) {
+        lv_anim_set_completed_cb(&a, [](lv_anim_t* anim) {
+            Visible(lv_obj_get_parent(static_cast<lv_obj_t*>(anim->var)), false);
+        });
+    }
+    lv_anim_start(&a);
+}
+
+void RobotPanel::CloseDrawer() {
+    drawer_open_ = false;
+    lv_anim_delete(drawer_, Slide);
+    Visible(shade_, false);
+}
+
+void RobotPanel::Event(lv_event_t* e) {
+    auto& p = *static_cast<RobotPanel*>(lv_event_get_user_data(e));
+    auto* obj = lv_event_get_current_target_obj(e);
+    if (lv_event_get_code(e) == LV_EVENT_DRAW_MAIN) {
+        p.DrawFace(lv_event_get_layer(e));
+        return;
+    }
+    p.active_time_ = lv_tick_get();
+    if (obj == p.gear_) {
+        p.ToggleDrawer(true);
+    } else if (obj == p.shade_ || obj == p.close_) {
+        p.ToggleDrawer(false);
+    } else if (obj == p.network_) {
+        p.handler_(A::Network);
+    } else if (obj == p.face_) {
+        if (p.state_.idle && !p.state_.muted_mic)
+            p.handler_(A::Talk);
+    } else if (obj == p.subtitle_) {
+        auto* input = lv_indev_active();
+        if (input && p.pages() > 1) {
+            lv_point_t point;
+            lv_indev_get_point(input, &point);
+            p.handler_(point.x < p.width_ / 2 ? A::Previous : A::Next);
+        }
+    } else {
+        for (size_t i = 0; i < p.buttons_.size(); ++i) {
+            if (obj != p.buttons_[i])
+                continue;
+            auto action = static_cast<A>(i);
+            if (action == A::Stop)
+                p.ToggleDrawer(false);
+            p.handler_(action);
+            break;
+        }
+    }
+}
+
+void RobotPanel::Animate(lv_timer_t* t) {
+    auto& p = *static_cast<RobotPanel*>(lv_timer_get_user_data(t));
+    if (p.drawer_open_ && lv_tick_elaps(p.active_time_) >= 10000)
+        p.ToggleDrawer(false);
+    if (p.drawer_open_ || p.state_.asleep || p.state_.network)
+        return;
+    const bool blink = !p.state_.speaking && lv_tick_get() % 4800 < 150;
+    if (p.state_.speaking || p.blink_ != blink) {
+        p.blink_ = blink;
+        p.mouth_ = !p.mouth_;
+        lv_obj_invalidate(p.face_);
+    }
+}
+
+void RobotPanel::DrawFace(lv_layer_t* layer) {
+    lv_area_t area;
+    lv_obj_get_coords(face_, &area);
+    const int cx = (area.x1 + area.x2) / 2, cy = (area.y1 + area.y2) / 2;
+    const int unit =
+        std::max<int>(1, std::min(lv_area_get_width(&area) / 40, lv_area_get_height(&area) / 18));
+    const auto ink = state_.night ? 0x63f08f : 0x116067;
+    const auto cheek = state_.night ? 0x338959 : 0xff957a;
+    const auto bg = state_.night ? 0x000000 : 0xf9faf4;
+    auto block = [&](int x, int y, int w, int h, uint32_t rgb) {
+        lv_draw_rect_dsc_t d;
+        lv_draw_rect_dsc_init(&d);
+        d.bg_color = lv_color_hex(rgb);
+        lv_area_t rect{cx + x * unit, cy + y * unit, cx + (x + w) * unit - 1,
+                       cy + (y + h) * unit - 1};
+        lv_draw_rect(layer, &d, &rect);
+    };
+    const bool sad = emotion_ == "sad" || emotion_ == "crying" || emotion_ == "angry";
+    const bool smile = emotion_ == "happy" || emotion_ == "laughing" || emotion_ == "funny";
+    for (int eye : {-11, 11}) {
+        if (blink_ || emotion_ == "sleepy") {
+            block(eye - 3, -1, 6, 1, ink);
+        } else if (!sad && (state_.speaking || smile)) {
+            block(eye - 4, -3, 2, 3, ink);
+            block(eye + 2, -3, 2, 3, ink);
+            block(eye - 3, -5, 6, 2, ink);
+            block(eye - 2, -6, 4, 1, ink);
+        } else {
+            block(eye - 2, -6, 4, 10, ink);
+            block(eye - 3, -5, 6, 8, ink);
+            block(eye - 2, -4, 2, 2, bg);
+        }
+        block(eye - 2, 5, 1, 2, cheek);
+        block(eye + 1, 5, 1, 2, cheek);
+    }
+    if (state_.speaking) {
+        block(-4, 1, 8, 2, ink);
+        block(-3, 3, 6, mouth_ ? 3 : 1, ink);
+        if (mouth_)
+            block(-2, 6, 4, 1, ink);
+    } else if (state_.listening || emotion_ == "surprised") {
+        block(-2, 2, 4, 4, ink);
+        block(-1, 1, 2, 6, ink);
+    } else {
+        block(-4, sad ? 4 : 2, 2, 2, ink);
+        block(2, sad ? 4 : 2, 2, 2, ink);
+        block(-2, sad ? 2 : 4, 4, 2, ink);
+    }
+}
+
+void RobotPanel::Emotion(const char* name) {
+    emotion_.assign(name ? name : "", name ? strnlen(name, 32) : 0);
+    lv_obj_invalidate(face_);
+}
+
+void RobotPanel::ShowPreview(bool visible) { Visible(face_, !visible); }
+
+void RobotPanel::Message(const char* text) {
+    if (!text)
+        text = "";
+    size_t n = strnlen(text, kMaxBytes + 1);
+    if (n > kMaxBytes) {
+        n = kMaxBytes - 3;
+        while (n && (text[n] & 0xc0) == 0x80)
+            --n;
+        text_.assign(text, n);
+        text_ += "...";
+    } else {
+        text_.assign(text, n);
+    }
+    Paginate();
+}
+void RobotPanel::Remove(const char* text) {
+    if (text && text_ == text)
+        Message("");
+}
+void RobotPanel::HideSubtitles(bool hide) {
+    hidden_ = hide;
+    ShowPage();
+}
+
+void RobotPanel::Paginate() {
+    starts_.clear();
+    const auto* font = lv_obj_get_style_text_font(caption_, LV_PART_MAIN);
+    // Use exactly the same UTF-8 and word-break rules as the LVGL 9.5 label.
+    lv_text_attributes_t attrs{};
+    attrs.max_width = width_ - 2 * kPadding;
+    attrs.letter_space = lv_obj_get_style_text_letter_space(caption_, LV_PART_MAIN);
+    lv_obj_set_width(caption_, attrs.max_width);
+    for (size_t off = 0; off < text_.size();) {
+        starts_.push_back(off);
+        for (int line = 0; line < 3 && off < text_.size(); ++line) {
+            const auto n =
+                lv_text_get_next_line(text_.c_str() + off, LV_TEXT_LEN_MAX, font, nullptr, &attrs);
+            if (!n) {
+                off = text_.size();
+                break;
+            }
+            off += n;
+        }
+    }
+    page_ = 0;
+    ShowPage();
+}
+
+void RobotPanel::ShowPage() {
+    const int lines =
+        lv_font_get_line_height(lv_obj_get_style_text_font(caption_, LV_PART_MAIN)) * 3 + 2;
+    const int h = pages() ? lines + 14 : 0;
+    Place(face_, 0, kHeader, width_, height_ - kHeader - h);
+    Visible(subtitle_, h > 0);
+    if (!h)
+        return;
+    Place(subtitle_, 0, height_ - h, width_, h);
+    const size_t off = starts_[page_];
+    size_t end = page_ + 1 < pages() ? starts_[page_ + 1] : text_.size();
+    while (end > off && (text_[end - 1] == '\n' || text_[end - 1] == '\r'))
+        --end;
+    lv_label_set_text(caption_, text_.substr(off, end - off).c_str());
+    lv_obj_align(caption_, LV_ALIGN_CENTER, 0, -4);
+    Visible(meter_, pages() > 1);
+    if (pages() > 1) {
+        const int bar = std::max(5, 48 / pages());
+        Place(meter_, (width_ - 48) / 2 + page_ * (48 - bar) / (pages() - 1), h - 7, bar, 3);
+    }
+    page_time_ = lv_tick_get();
+}
+
+bool RobotPanel::TurnPage(int delta) {
+    if (!pages() || page_ + delta < 0 || page_ + delta >= pages())
+        return false;
+    page_ += delta;
+    ShowPage();
+    return true;
+}
+
+void RobotPanel::Tick() {
+    if (!state_.asleep && !drawer_open_ && !state_.network && page() < pages() &&
+        lv_tick_elaps(page_time_) >= 4500)
+        TurnPage(1);
+}

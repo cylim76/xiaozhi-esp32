@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.22)
+project(robot_panel_test LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+get_filename_component(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+set(BOARD "${ROOT}/main/boards/bread-compact-wifi-lcd")
+set(FONTS "${ROOT}/managed_components/78__xiaozhi-fonts")
+set(LV_BUILD_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h" CACHE PATH "")
+set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "")
+set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "")
+set(CONFIG_LV_USE_THORVG_INTERNAL OFF CACHE BOOL "")
+add_subdirectory("${ROOT}/managed_components/lvgl__lvgl" lvgl)
+add_executable(panel_test panel_test.cc "${BOARD}/robot_panel.cc"
+    "${FONTS}/src/font_material_symbols_30_4.c"
+    "${FONTS}/src/font_noto_sans_basic_20_4.c")
+target_include_directories(panel_test PRIVATE "${BOARD}" "${FONTS}/include")
+target_link_libraries(panel_test PRIVATE lvgl m)
+enable_testing()
+add_test(NAME panel COMMAND panel_test)

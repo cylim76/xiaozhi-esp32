@@ -15,11 +15,40 @@
 #include <cJSON.h>
 #include <wifi_manager.h>
 
+#if LV_USE_QRCODE
+// main/CMakeLists.txt namespaces the LVGL copy to avoid esp_emote_gfx collisions.
+#define qrcodegen_encodeText lvgl_qrcodegen_encodeText
+#define qrcodegen_getModule lvgl_qrcodegen_getModule
+#include <src/libs/qrcode/qrcodegen.h>
+#undef qrcodegen_getModule
+#undef qrcodegen_encodeText
+#endif
+
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
 namespace {
+
+// Fixed QR version 2 fits the complete HTTP URL of an IPv4 LAN address.
+// Generate only on IP change. No address or credentials go to a third-party QR service.
+std::string BuildWebQr(const std::string& ip) {
+#if LV_USE_QRCODE
+    if (ip.empty())
+        return {};
+    uint8_t temp[qrcodegen_BUFFER_LEN_FOR_VERSION(2)], qr[sizeof(temp)];
+    const auto url = "http://" + ip + "/";
+    if (lvgl_qrcodegen_encodeText(url.c_str(), temp, qr, qrcodegen_Ecc_MEDIUM, 2, 2,
+                                  qrcodegen_Mask_AUTO, false)) {
+        std::string cells(25 * 25, '0');
+        for (int i = 0; i < 625; ++i)
+            if (lvgl_qrcodegen_getModule(qr, i % 25, i / 25))
+                cells[i] = '1';
+        return cells;
+    }
+#endif
+    return {};
+}
 
 constexpr size_t kMaxTextInputBytes = 1024;
 constexpr size_t kMaxSocketCount = 7;
@@ -41,6 +70,24 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     .gateway-grid[hidden]{display:none}
     @media(max-width:480px){header{padding:10px 12px;gap:6px}h1{font-size:16px}.header-tools{gap:5px}.icon-button{width:32px;height:32px;font-size:18px}.state{font-size:0;gap:0}}
     @media(prefers-color-scheme:dark){body{background:#101418;color:#e8edf2}.app{background:#161b21}header,form,.gateway{border-color:#303740}.gateway{background:#1d232a}.assistant{background:#252c34}textarea,.gateway input,.gateway select{background:#20262d;color:#fff;border-color:#3d4650}.secondary{background:#293544;color:#b9d8f4}}
+    #displayPanel{min-width:0;grid-template-columns:minmax(0,1fr)}
+    #panelTools{min-width:0;grid-template-columns:minmax(0,1fr)}
+    #panelPad{--ink:#164740;--key:#e4f0ed;--on:#bbdfd3;--stop:#fce1d6;--hot:#ab3222;padding:9px;background:#f9faf4;color:var(--ink);border-radius:14px;display:grid;gap:7px}
+    #panelPad.night{--ink:#91f6a6;--key:#0c2519;--on:#1c5335;--stop:#321c14;--hot:#ffb18b;background:#030b08}
+    #panelPad button{min-height:44px;padding:0;background:var(--key);color:var(--ink);font-size:21px;display:grid;place-items:center;touch-action:manipulation}
+    #panelPad button:active{filter:brightness(.85)}
+    #panelPad button[aria-pressed=true]{background:var(--on);box-shadow:inset 0 0 0 1px currentColor}
+    #panelPad #quickStop{color:var(--hot);background:var(--stop)}
+    #panelPad svg{width:23px;height:23px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+    #panelPad #quickNight[aria-pressed=true] svg{fill:currentColor}
+    #panelPad .strike{display:none}
+    #panelPad [aria-pressed=true] .strike,#panelPad .silent .strike{display:block;stroke-width:3}
+    .pad-top,.pad-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+    .pad-row output{grid-column:span 2;display:flex;justify-content:center;align-items:center;gap:8px;font-size:18px;font-variant-numeric:tabular-nums}
+    .panel-actions:not([hidden]){display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+    .panel-actions button{min-height:38px}
+    #quickInfo{white-space:pre-wrap;overflow-wrap:anywhere;padding:8px 0;font-size:14px}
+    #panelTools summary{font-size:14px;padding:5px 0;cursor:pointer}
   </style>
 </head>
 <body><main class="app"><header><h1>AI机器人</h1><div class="header-tools"><span id="state" class="state">连接中</span><button id="stopAll" class="secondary icon-button stop-button" type="button" title="结束当前任务并恢复待命" aria-label="结束当前任务并恢复待命" disabled>⏹</button><button id="standbyToggle" class="secondary icon-button" type="button" title="进入待机" aria-label="进入待机" aria-pressed="false" disabled>🎙</button><button id="muteToggle" class="secondary icon-button" type="button" title="静音" aria-label="静音" aria-pressed="false" disabled>🔊</button><button id="gatewayToggle" aria-controls="gateway" aria-expanded="false" class="secondary icon-button" type="button" title="设置" aria-label="设置">⚙</button></div></header>
@@ -54,6 +101,50 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
   <div id="volumePanel" class="gateway-grid" role="tabpanel" aria-labelledby="volumeTab"><div class="volume-row"><input id="volumeSlider" type="range" min="0" max="100" step="1" value="70" aria-label="扬声器音量" disabled><span id="volumeValue" class="volume-value">70%</span></div><div class="hint">0% 等同静音；调到大于 0% 会自动解除静音。</div>
   </div>
   <div id="displayPanel" class="gateway-grid" role="tabpanel" aria-labelledby="displayTab" hidden>
+    <div id="panelTools" class="gateway-grid" hidden>
+      <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+        <defs>
+          <symbol id="micGlyph" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></symbol>
+          <symbol id="speakerGlyph" viewBox="0 0 24 24"><path d="M3 9h4l6-5v16l-6-5H3z M16 8q4 4 0 8 M19 5q7 7 0 14"/></symbol>
+          <symbol id="sunGlyph" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></symbol>
+        </defs>
+      </svg>
+      <div id="panelPad">
+        <div class="pad-top">
+          <button id="quickStop" type="button" aria-label="停止本轮" title="停止本轮"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg></button>
+          <button id="quickMic" type="button" aria-label="麦克风静音" aria-pressed="false" title="麦克风静音"><svg viewBox="0 0 24 24"><use href="#micGlyph"/><path class="strike" d="M2 2L22 22"/></svg></button>
+          <button id="quickMute" type="button" aria-label="喇叭静音" aria-pressed="false" title="喇叭静音"><svg viewBox="0 0 24 24"><use href="#speakerGlyph"/><path class="strike" d="M2 2L22 22"/></svg></button>
+          <button id="quickNight" type="button" aria-label="夜间模式" aria-pressed="false" title="夜间模式"><svg viewBox="0 0 24 24"><path d="M21 14A9.4 9.4 0 0 1 10 3a9.4 9.4 0 1 0 11 11Z"/></svg></button>
+        </div>
+        <div class="pad-row" role="group" aria-label="音量">
+          <button type="button" data-action="vol_down" aria-label="音量减">−</button>
+          <output id="quickAudio"><svg viewBox="0 0 24 24"><use href="#speakerGlyph"/><path class="strike" d="M2 2L22 22"/></svg><b id="quickVolume"></b></output>
+          <button type="button" data-action="vol_up" aria-label="音量加">＋</button>
+        </div>
+        <div class="pad-row" role="group" aria-label="亮度">
+          <button type="button" data-action="dim" aria-label="亮度减">−</button>
+          <output><svg viewBox="0 0 24 24"><use href="#sunGlyph"/></svg><b id="quickBrightness"></b></output>
+          <button type="button" data-action="brighten" aria-label="亮度加">＋</button>
+        </div>
+      </div>
+      <label class="check"><input type="checkbox" id="automaticNight">自动夜间模式（22:00 至次日 07:00）</label>
+      <span id="nightHint" class="hint"></span>
+      <div class="panel-actions">
+        <button type="button" id="quickSleep" class="secondary">息屏</button>
+        <button type="button" data-action="talk" class="secondary">唤醒对话</button>
+        <button type="button" id="quickNetwork" class="secondary">显示网络信息</button>
+      </div>
+      <div id="quickPages" class="panel-actions" hidden>
+        <button type="button" data-action="previous" class="secondary">上一页</button>
+        <span id="quickPage"></span>
+        <button type="button" data-action="next" class="secondary">下一页</button>
+      </div>
+      <details><summary>网络和触控信息</summary>
+        <div id="quickInfo"></div>
+        <canvas id="quickQr" width="165" height="165" role="img" aria-label="本机网页二维码" hidden></canvas>
+      </details>
+      <span id="quickResult" class="hint" role="status"></span>
+    </div>
     <label for="displayAngle">屏幕旋转角度（顺时针）</label>
     <select id="displayAngle" disabled>
       <option value="0">0°（默认）</option>
@@ -159,13 +250,16 @@ function appendAssistantText(text){
 }
 function setStopWorking(working){
     stopButton.disabled=working||!ws||ws.readyState!==1;
+    quick('quickStop').disabled=stopButton.disabled;
     stopButton.classList.toggle('working',working);
     stopButton.textContent=working?'…':'⏹';
     stopButton.title=working?'正在结束当前任务…':'结束当前任务并恢复待命';
     stopButton.setAttribute('aria-label',stopButton.title);
 }
 function receiveMessage(message){
+    if(message.type==='panel_state'){renderPanel(message);return;}
     if(message.type==='display_state'){
+        renderPanel(message);
         clearTimeout(displayTimer);
         displaySupported=message.supported===true;
         displayAngle.disabled=displaySave.disabled=!displaySupported;
@@ -188,6 +282,7 @@ function receiveMessage(message){
         standbyButton.title=microphoneStandby?'恢复监听':'进入待机';
         standbyButton.setAttribute('aria-label',standbyButton.title);
         standbyButton.setAttribute('aria-pressed',String(microphoneStandby));
+        renderMic();
         return;
     }
     if(message.type==='wake_setup'){
@@ -217,6 +312,7 @@ function receiveMessage(message){
         muteButton.title=audioMuted?'解除静音':'静音';
         muteButton.setAttribute('aria-label',muteButton.title);
         muteButton.setAttribute('aria-pressed',String(audioMuted));
+        renderAudio();
         return;
     }
     if(message.role==='assistant'){
@@ -241,6 +337,7 @@ function connect(){
     ws.addEventListener('close',()=>{
         clearTimeout(displayTimer);
         displaySupported=false;
+        clearTimeout(panelTimer);panelState=null;panelTools.hidden=true;
         displayAngle.disabled=displaySave.disabled=true;
         displayResult.textContent='连接断开，正在重连';
     });
@@ -249,6 +346,71 @@ function connect(){
 }
 async function gatewayApi(path,options){const r=await fetch(path,options),text=await r.text();let data;try{data=JSON.parse(text)}catch{data={error:text||`HTTP ${r.status}`}}if(!r.ok||data.ok===false)throw new Error(data.error||data.message||`HTTP ${r.status}`);return data}
 async function loadGateway(){try{const x=await gatewayApi('/api/gateway/config');document.querySelector('#gatewayUrl').value=x.base_url;gatewayResult.textContent=x.token_configured?'API 密钥已配置（不会回显）':'尚未配置 API 密钥'}catch(e){gatewayResult.textContent='读取失败：'+e.message}}
+const quick=id=>document.getElementById(id);
+const panelTools=quick('panelTools');
+const stepKey=action=>panelTools.querySelector('[data-action="'+action+'"]');
+let panelState=null, lastQr='', panelTimer;
+function renderAudio(){
+    const v=Number(volumeSlider.value);
+    quick('quickVolume').textContent=v+'%';
+    quick('quickAudio').classList.toggle('silent',audioMuted);
+    quick('quickMute').setAttribute('aria-pressed',String(audioMuted));
+    stepKey('vol_down').disabled=v===0;
+    stepKey('vol_up').disabled=v===100;
+}
+function renderMic(){
+    quick('quickMic').setAttribute('aria-pressed',String(microphoneStandby));
+    stepKey('talk').disabled=microphoneStandby||!panelState?.idle;
+}
+function renderPanel(m){
+    if(!m.panel){panelTools.hidden=true;return;}
+    clearTimeout(panelTimer);
+    panelTools.hidden=false;
+    panelState=m;
+    quick('quickResult').textContent=m.error||'';
+    if(Number.isInteger(m.volume)){
+        receiveMessage({type:'audio_state',volume:m.volume,muted:m.volume===0});
+    }
+    receiveMessage({type:'microphone_state',standby:m.mic_muted});
+    quick('panelPad').classList.toggle('night',m.night);
+    quick('quickNight').setAttribute('aria-pressed',String(m.night));
+    quick('automaticNight').checked=m.automatic;
+    quick('nightHint').textContent=m.automatic&&!m.clock_valid?'等待机器人校时':(m.night?'夜间模式':'日间模式')+' · 点月亮切换并关闭自动模式';
+    quick('quickBrightness').textContent=m.brightness+'%';
+    stepKey('dim').disabled=m.brightness<=10;
+    stepKey('brighten').disabled=m.brightness>=100;
+    quick('quickSleep').textContent=m.asleep?'点亮屏幕':'息屏';
+    quick('quickNetwork').textContent=m.network?'返回主屏':'显示网络信息';
+    quick('quickPages').hidden=m.pages<=1;
+    quick('quickPage').textContent=m.page+' / '+m.pages;
+    stepKey('previous').disabled=m.page<=1;
+    stepKey('next').disabled=m.page>=m.pages;
+    quick('quickInfo').textContent='Wi-Fi  '+(m.ssid||'未连接')+'\nIP  '+(m.ip||'—')+'\n触控  '+(m.touch||'未检测到兼容控制器');
+    const qr=quick('quickQr');
+    if(m.qr!==lastQr){
+        lastQr=m.qr;
+        qr.hidden=!/^[01]{625}$/.test(m.qr);
+        if(!qr.hidden){
+            const ctx=qr.getContext('2d');
+            ctx.fillStyle='#fff';ctx.fillRect(0,0,165,165);ctx.fillStyle='#000';
+            for(let i=0;i<625;i++)if(m.qr[i]==='1')ctx.fillRect((4+i%25)*5,(4+Math.floor(i/25))*5,5,5);
+        }
+    }
+}
+function sendPanel(action,value){
+    if(!panelState||ws?.readyState!==1)return;
+    ws.send(JSON.stringify({type:'panel_control',action,value}));
+    clearTimeout(panelTimer);
+    panelTimer=setTimeout(()=>{quick('quickResult').textContent='等待同步';requestDisplayState()},3500);
+}
+panelTools.querySelectorAll('[data-action]').forEach(key=>key.onclick=()=>sendPanel(key.dataset.action));
+quick('quickStop').onclick=()=>stopButton.click();
+quick('quickMic').onclick=()=>standbyButton.click();
+quick('quickMute').onclick=()=>muteButton.click();
+quick('quickNight').onclick=()=>sendPanel('night',!panelState.night);
+quick('automaticNight').onchange=e=>sendPanel('automatic',e.target.checked);
+quick('quickSleep').onclick=()=>sendPanel(panelState.asleep?'wake':'sleep');
+quick('quickNetwork').onclick=()=>sendPanel('network',!panelState.network);
 const displayTab=document.querySelector('#displayTab');
 const displayAngle=document.querySelector('#displayAngle');
 const displaySave=document.querySelector('#displaySave');
@@ -685,6 +847,57 @@ esp_err_t TextChatServer::WebSocketHandler(httpd_req_t* req) {
     if (strcmp(type->valuestring, "display_state") == 0) {
         cJSON_Delete(root);
         Application::GetInstance().Schedule([]() { GetInstance().PublishDisplayState(); });
+        return ESP_OK;
+    }
+
+    if (strcmp(type->valuestring, "panel_control") == 0) {
+        const auto* field = cJSON_GetObjectItemCaseSensitive(root, "action");
+        const auto* param = cJSON_GetObjectItemCaseSensitive(root, "value");
+        using A = PanelAction;
+        struct Operation {
+            const char* name;
+            A action;
+            bool boolean = false;
+        };
+        static constexpr Operation ops[] = {
+            {"night", A::Night, true},
+            {"automatic", A::AutoNight, true},
+            {"brightness", A::Brightness},
+            {"network", A::Network, true},
+            {"sleep", A::Sleep},
+            {"wake", A::Wake},
+            {"talk", A::Talk},
+            {"previous", A::Previous},
+            {"next", A::Next},
+            {"vol_down", A::VolumeDown},
+            {"vol_up", A::VolumeUp},
+            {"dim", A::Dim},
+            {"brighten", A::Brighten},
+        };
+        for (const auto& op : ops) {
+            if (!cJSON_IsString(field) || strcmp(field->valuestring, op.name))
+                continue;
+            int value = -1;
+            if (op.boolean) {
+                if (!cJSON_IsBool(param))
+                    break;
+                value = cJSON_IsTrue(param) ? 1 : 0;
+            } else if (op.action == A::Brightness) {
+                if (!cJSON_IsNumber(param) || param->valuedouble != param->valueint ||
+                    param->valueint < 10 || param->valueint > 100)
+                    break;
+                value = param->valueint;
+            } else if (param) {
+                break;
+            }
+            cJSON_Delete(root);
+            Application::GetInstance().Schedule(
+                [action = op.action, value]() { GetInstance().HandleControl(action, value); });
+            return ESP_OK;
+        }
+        cJSON_Delete(root);
+        Application::GetInstance().Schedule(
+            [] { GetInstance().PublishDisplayState(false, "无效的屏幕操作"); });
         return ESP_OK;
     }
 
@@ -1243,23 +1456,21 @@ void TextChatServer::HandleMicMuteButton() {
     });
 }
 
-void TextChatServer::HandleStopButton() {
-    StopCurrentAndReturnToIdle();
-}
+void TextChatServer::HandleStopButton() { StopCurrentAndReturnToIdle(true); }
 #endif
 
-void TextChatServer::StopCurrentAndReturnToIdle() {
+void TextChatServer::StopCurrentAndReturnToIdle(bool restore_mic) {
     if (stop_in_progress_.exchange(true)) {
         PublishStopState();
         return;
     }
     PublishStopState();
 
-    Application::GetInstance().Schedule([]() {
+    Application::GetInstance().Schedule([restore_mic]() {
         auto& app = Application::GetInstance();
-        // The stop button behaves like a session reset: it always restores wake-word listening,
-        // even when the microphone had previously been placed in manual standby.
-        app.SetMicrophoneStandby(false);
+        // Only the original physical reset button explicitly restores listening.
+        if (restore_mic)
+            app.SetMicrophoneStandby(false);
         app.StopCurrentPlayback(false);
 
         // Run completion on the next main-loop turn. A pending state-change event is processed
@@ -1273,7 +1484,9 @@ void TextChatServer::FinishStopCurrent() {
     auto& app = Application::GetInstance();
     stop_in_progress_.store(false);
     PublishMicrophoneState();
-    if (app.GetDeviceState() == kDeviceStateIdle && !app.IsMicrophoneStandby()) {
+    if (app.IsMicrophoneStandby()) {
+        PublishStopState("已停止，麦克风保持静音");
+    } else if (app.GetDeviceState() == kDeviceStateIdle) {
         if (auto* display = Board::GetInstance().GetDisplay()) {
             display->UpdateStatusBar();
             display->ShowNotification("已恢复待唤醒", 1500);
@@ -1310,6 +1523,63 @@ void TextChatServer::PublishAudioState(const char* error) {
     QueueBroadcast(json);
 }
 
+void TextChatServer::HandleControl(PanelAction action, int value) {
+    using A = PanelAction;
+    if (!display_ || !display_->HasPanel()) {
+        PublishDisplayState(false, "当前屏幕不支持快捷控制");
+        return;
+    }
+    auto& app = Application::GetInstance();
+    auto* codec = Board::GetInstance().GetAudioCodec();
+    const char* error = nullptr;
+    switch (action) {
+        case A::Stop:
+            StopCurrentAndReturnToIdle();
+            break;
+        case A::Speaker:
+            SetMuted(codec && codec->output_volume() != 0);
+            break;
+        case A::Microphone:
+            SetMicrophoneStandby(!app.IsMicrophoneStandby());
+            break;
+        case A::VolumeDown:
+        case A::VolumeUp:
+            if (codec) {
+                const int current = codec->output_volume();
+                if (current > 0 || action == A::VolumeUp) {
+                    SetVolume((current ? current : unmuted_volume_) +
+                              (action == A::VolumeUp ? 5 : -5));
+                }
+            } else
+                error = "音频不可用";
+            break;
+        case A::Talk:
+            if (!app.IsMicrophoneStandby() && app.GetDeviceState() == kDeviceStateIdle) {
+                display_->ApplyControl(A::Wake, -1);
+                app.ToggleChatState();
+            } else
+                error = "请在待命且麦克风开启时唤醒";
+            break;
+        default:
+            error = display_->ApplyControl(action, value);
+            break;
+    }
+    PublishDisplayState(false, error, true);
+}
+
+void TextChatServer::RefreshControls() {
+    if (!display_ || !display_->HasPanel())
+        return;
+    display_->RefreshControls();
+    const auto& next = display_->controls();
+    if (next.volume != last_panel_.volume)
+        PublishAudioState();
+    if (next.muted_mic != last_panel_.muted_mic)
+        PublishMicrophoneState();
+    if (next != last_panel_)
+        PublishDisplayState(false, nullptr, true);
+}
+
 void TextChatServer::SetDisplayRotation(int degrees) {
     if (display_ == nullptr || !display_->SupportsRotation()) {
         PublishDisplayState(false, "当前屏幕配置不支持旋转");
@@ -1328,16 +1598,39 @@ void TextChatServer::SetDisplayRotation(int degrees) {
     PublishDisplayState(true);
 }
 
-void TextChatServer::PublishDisplayState(bool saved, const char* error) {
+void TextChatServer::PublishDisplayState(bool saved, const char* error, bool panel_only) {
     cJSON* root = cJSON_CreateObject();
     if (root == nullptr) {
         return;
     }
     const bool supported = display_ != nullptr && display_->SupportsRotation();
-    cJSON_AddStringToObject(root, "type", "display_state");
+    cJSON_AddStringToObject(root, "type", panel_only ? "panel_state" : "display_state");
     cJSON_AddBoolToObject(root, "supported", supported);
     if (supported) {
         cJSON_AddNumberToObject(root, "degrees", display_->rotation_degrees());
+    }
+    if (display_ && display_->HasPanel()) {
+        display_->RefreshControls();
+        if (last_panel_.ip != display_->controls().ip)
+            web_qr_ = BuildWebQr(display_->controls().ip);
+        last_panel_ = display_->controls();
+        const auto& p = last_panel_;
+        cJSON_AddBoolToObject(root, "panel", true);
+        cJSON_AddBoolToObject(root, "night", p.night);
+        cJSON_AddBoolToObject(root, "automatic", p.automatic);
+        cJSON_AddBoolToObject(root, "clock_valid", p.clock_valid);
+        cJSON_AddBoolToObject(root, "asleep", p.asleep);
+        cJSON_AddBoolToObject(root, "network", p.network);
+        cJSON_AddBoolToObject(root, "idle", p.idle);
+        cJSON_AddBoolToObject(root, "mic_muted", p.muted_mic);
+        cJSON_AddNumberToObject(root, "volume", p.volume);
+        cJSON_AddNumberToObject(root, "brightness", p.brightness);
+        cJSON_AddNumberToObject(root, "page", p.page);
+        cJSON_AddNumberToObject(root, "pages", p.pages);
+        cJSON_AddStringToObject(root, "ssid", p.ssid.c_str());
+        cJSON_AddStringToObject(root, "ip", p.ip.c_str());
+        cJSON_AddStringToObject(root, "qr", web_qr_.c_str());
+        cJSON_AddStringToObject(root, "touch", display_->touch_name());
     }
     cJSON_AddBoolToObject(root, "saved", saved);
     if (error != nullptr) {

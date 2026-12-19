@@ -91,6 +91,8 @@ void RobotLcdDisplay::ApplyRotation(int degrees) {
     };
     lv_display_set_rotation(display_, rotations[degrees / 90]);
     rotation_degrees_ = degrees;
+    if (HasPanel())
+        LayoutPanel();
 }
 
 void RobotLcdDisplay::RestoreRotation() {

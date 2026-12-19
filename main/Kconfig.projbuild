@@ -1002,6 +1002,14 @@ config BILINGUAL_WAKE_WORD
         Run the bundled Korean microWakeWord model (오픈클로) using the same
         microphone frames as the existing WakeNet and MultiNet detectors.
 
+config ROBOT_I2C_TOUCH
+    bool "Optional I2C touch on the 13-pin ST7789 module"
+    depends on BOARD_TYPE_BREAD_COMPACT_WIFI_LCD && LCD_ST7789_240X320 && USE_DEFAULT_MESSAGE_STYLE
+    default n
+    help
+        Reserve GPIO 12/13 for the dedicated touch bus and 14/17 for INT/RST.
+        This option is independent of the four active-low control buttons.
+
 config ROBOT_CONTROL_BUTTONS
     bool "Four active-low robot control buttons"
     depends on BOARD_TYPE_BREAD_COMPACT_WIFI_LCD && HTTPD_WS_SUPPORT
