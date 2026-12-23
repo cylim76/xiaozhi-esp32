@@ -9,10 +9,23 @@ set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "")
 set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "")
 set(CONFIG_LV_USE_THORVG_INTERNAL OFF CACHE BOOL "")
 add_subdirectory("${ROOT}/managed_components/lvgl__lvgl" lvgl)
-add_executable(panel_test panel_test.cc "${BOARD}/robot_panel.cc"
+add_executable(panel_test panel_test.cc "${BOARD}/robot_panel.cc" "${BOARD}/robot_mirror.cc"
     "${FONTS}/src/font_material_symbols_30_4.c"
     "${FONTS}/src/font_noto_sans_basic_20_4.c")
 target_include_directories(panel_test PRIVATE "${BOARD}" "${FONTS}/include")
 target_link_libraries(panel_test PRIVATE lvgl m)
 enable_testing()
 add_test(NAME panel COMMAND panel_test)
+add_test(NAME web_touch COMMAND panel_test --web)
+
+# Only weather_test sees these stand-ins. It uses the same cJSON library as firmware.
+set(STUBS "${CMAKE_CURRENT_BINARY_DIR}/weather_stubs")
+file(MAKE_DIRECTORY "${STUBS}/freertos")
+foreach(header esp_crt_bundle.h esp_http_client.h esp_timer.h freertos/FreeRTOS.h
+               freertos/task.h nvs.h settings.h)
+    file(WRITE "${STUBS}/${header}" "// Declarations are in weather_test.cc\n")
+endforeach()
+set(CJSON "${ROOT}/managed_components/espressif__cjson/cJSON")
+add_executable(weather_test weather_test.cc "${CJSON}/cJSON.c")
+target_include_directories(weather_test PRIVATE "${STUBS}" "${BOARD}" "${CJSON}")
+add_test(NAME weather COMMAND weather_test)

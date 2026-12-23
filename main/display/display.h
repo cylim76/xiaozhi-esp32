@@ -55,6 +55,13 @@ public:
     virtual void ShowWifiProvisioning(const std::string& ssid, const std::string& url) {}
     virtual void HideWifiProvisioning() {}
     virtual void SetTheme(Theme* theme);
+    // Explicit choices may override a board's automatic schedule. Font/asset reloads must not.
+    virtual bool SetUserTheme(Theme* theme) {
+        if (!theme)
+            return false;
+        SetTheme(theme);
+        return true;
+    }
     virtual Theme* GetTheme() { return current_theme_; }
     virtual void UpdateStatusBar(bool update_all = false);
     virtual void SetPowerSaveMode(bool on);

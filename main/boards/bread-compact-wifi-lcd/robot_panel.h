@@ -33,6 +33,7 @@ struct PanelState {
     bool muted_mic = false;
     bool night = false;
     bool automatic = false;
+    bool override_active = false;
     bool clock_valid = false;
     bool asleep = false;
     bool network = false;
@@ -58,7 +59,11 @@ public:
     void ShowPreview(bool visible);
     void HideSubtitles(bool hide);
     bool TurnPage(int delta);
+    void Standby(const std::string& hint, const std::string& date, const std::string& weather);
     void Tick();
+    bool asleep() const { return state_.asleep; }
+    bool network() const { return state_.network; }
+    bool drawer_open() const { return drawer_open_; }
     bool ready() const { return face_ != nullptr; }
     int page() const { return pages() ? page_ + 1 : 0; }
     int pages() const { return hidden_ ? 0 : static_cast<int>(starts_.size()); }
@@ -78,6 +83,7 @@ private:
     lv_obj_t* Get(PanelAction a) const { return buttons_[static_cast<size_t>(a)]; }
     std::array<lv_obj_t*, static_cast<size_t>(PanelAction::Count)> buttons_{};
     lv_obj_t *face_ = nullptr, *subtitle_ = nullptr, *caption_ = nullptr, *meter_ = nullptr;
+    lv_obj_t *hint_ = nullptr, *info_line_ = nullptr;
     lv_obj_t *gear_ = nullptr, *shade_ = nullptr, *drawer_ = nullptr, *close_ = nullptr;
     lv_obj_t *title_ = nullptr, *moon_ = nullptr, *moon_cut_ = nullptr;
     lv_obj_t *network_ = nullptr, *info_ = nullptr, *qr_ = nullptr;
@@ -94,4 +100,7 @@ private:
     std::vector<uint16_t> starts_;
     std::string text_;
     std::string emotion_;
+    std::string hint_text_, date_, weather_;
+    uint32_t info_time_ = 0;
+    bool show_weather_ = false;
 };

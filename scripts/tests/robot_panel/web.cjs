@@ -3,12 +3,184 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { chromium } = require('playwright');
 
+
+async function testMirror(page, el) {
+    const taps = [];
+    let polls = 0, mode = 0, layout = 1, w = 240, h = 320, fixture;
+    const touch = (x, y) => page.touchscreen.tap(x, y);
+    const canvas = el('mirrorCanvas');
+    const status = text => el('mirrorStatus').filter({hasText: text}).waitFor();
+    const frame = () => {
+        if (fixture) return fixture;
+        const bytes = Buffer.alloc(16 + (mode === 2 ? 0 : mode === 1 ? 8 : w * h * 2));
+        bytes.write('XZ', 0);
+        bytes[2] = 1;
+        bytes[3] = mode;
+        bytes.writeUInt16LE(w, 4);
+        bytes.writeUInt16LE(h, 6);
+        bytes.writeUInt32LE(layout, 8);
+        bytes.writeUInt32LE(layout, 12);
+        if (mode === 1) {
+            bytes.writeUInt16LE(38400, 16);
+            bytes.writeUInt16LE(0xf800, 18);
+            bytes.writeUInt16LE(38400, 20);
+            bytes.writeUInt16LE(0x07e0, 22);
+        } else if (!mode) {
+            bytes.fill(Buffer.from([31, 0]), 16);
+        }
+        return bytes;
+    };
+    await page.route('**/api/screen', route => {
+        const req = route.request(), data = req.postDataBuffer();
+        assert.equal(req.method(), 'POST');
+        assert.equal(req.headers()['x-robot-screen'], '1');
+        assert.equal(req.headers().origin, 'http://robot.test');
+        if (data.length === 12) {
+            taps.push([0, 4, 8].map(i => data.readUInt32LE(i)));
+            return route.fulfill({status: 204});
+        }
+        assert.equal(data.length, 4);
+        polls++;
+        if (mode === -1) return route.abort();
+        if (mode === 403) return route.fulfill({status: 403});
+        if (mode === 202) return route.fulfill({status: 202});
+        if (data.readUInt32LE() === layout) return route.fulfill({status: 204});
+        return route.fulfill({body: frame(), contentType: 'application/octet-stream'});
+    });
+    const pixel = y => canvas.evaluate((c, y) => [...c.getContext('2d').getImageData(2, y, 1, 1).data], y);
+    const waitForTaps = async count => {
+        for (let i = 0; i < 50 && taps.length < count; i++) await page.waitForTimeout(20);
+        assert.equal(taps.length, count);
+    };
+    assert.equal(polls, 0);
+    await el('mirrorOpen').click();
+    await status('实时画面');
+    assert.deepEqual(await pixel(5), [0, 0, 255, 255]);
+    let count = 0;
+    for (const [width, height] of [[320, 660], [390, 844], [844, 390], [900, 740]]) {
+        await page.setViewportSize({width, height});
+        const rect = await canvas.boundingBox();
+        assert(rect.x >= 0 && rect.y > 0 && rect.y + rect.height < height);
+        assert(Math.abs(rect.width / rect.height - w / h) < 0.01);
+        assert(await page.locator('header').evaluate(e => e.scrollWidth <= e.clientWidth));
+        const x = Math.round(rect.x + rect.width * .84), y = Math.round(rect.y + rect.height * .12);
+        await touch(x, y);
+        await waitForTaps(++count);
+        const [gen, px, py] = taps.at(-1);
+        assert.equal(layout, gen);
+        assert(Math.abs(px - w * .84) < 2 && Math.abs(py - h * .12) < 2);
+        [w, h] = [h, w];
+        mode = 1;
+        layout++;
+        await el('mirrorSize').filter({hasText: w + ' × ' + h}).waitFor();
+        assert.deepEqual(await pixel(5), [255, 0, 0, 255]);
+        assert.deepEqual(await pixel(h - 5), [0, 255, 0, 255]);
+    }
+    mode = 2;
+    layout++;
+    await status('已息屏');
+    await canvas.tap();
+    await waitForTaps(++count);
+    mode = 403;
+    await status('已暂停');
+    await canvas.tap();
+    await page.waitForTimeout(150);
+    assert.equal(taps.length, count);
+    assert.deepEqual(await pixel(5), [0, 0, 0, 255]);
+    mode = -1;
+    await status('连接中断');
+    mode = 202;
+    await status('同步中');
+    mode = 0;
+    layout++;
+    await status('实时画面');
+    await page.keyboard.press('Escape');
+    await el('mirror').waitFor({state: 'hidden'});
+    await page.waitForTimeout(100);
+    const stopped = polls;
+    await page.waitForTimeout(320);
+    assert.equal(stopped, polls);
+    await el('mirrorSettings').click();
+    await status('实时画面');
+    if (process.env.PANEL_SCREEN_DIR) {
+        const dir = process.env.PANEL_SCREEN_DIR;
+        await page.setViewportSize({width: 390, height: 844});
+        for (const name of ['face0', 'drawer3']) {
+            fixture = fs.readFileSync(dir + '/' + name + '.screen');
+            layout = fixture.readUInt32LE(8);
+            await page.waitForFunction(([w, h]) => {
+                const c = document.getElementById('mirrorCanvas');
+                return c.width === w && c.height === h && c.getContext('2d').getImageData(
+                    0, 0, 1, 1).data[2] !== 255;
+            }, [fixture.readUInt16LE(4), fixture.readUInt16LE(6)]);
+            await page.screenshot({path: dir + '/' + name + '.png'});
+        }
+    }
+    await el('mirrorClose').click();
+    console.log('PASS virtual touch with real pointer events, scaling, RGB565/RLE, privacy and reconnect');
+}
+
+
+async function testWeather(page, el, waitText) {
+    const actions = [];
+    let state = {mode: 'auto', city: '测试市', weather: '晴  21°C'};
+    await page.route('**/api/weather', route => {
+        const req = route.request();
+        assert.equal(req.method(), 'POST');
+        assert.equal(req.headers()['x-robot-screen'], '1');
+        const data = req.postDataJSON();
+        actions.push(data);
+        if (data.action === 'clear') state = {mode: 'off'};
+        if (data.action === 'auto') state = {mode: 'auto', waiting: true};
+        if (data.action === 'set') state = {mode: 'fixed', city: data.city, waiting: true};
+        return route.fulfill({json: state});
+    });
+    await page.route('https://geocoding-api.open-meteo.com/**', route => {
+        const url = new URL(route.request().url());
+        assert.equal(url.searchParams.get('name'), '测试');
+        return route.fulfill({headers: {'Access-Control-Allow-Origin': '*'}, json: {results: [
+            {name: '测试甲', latitude: 12, longitude: 34},
+            {name: '测试乙', latitude: -12.356, longitude: 34.223, country: '测试'}
+        ]}});
+    });
+    await el('weatherSettings').locator('summary').click();
+    await waitText('weatherSaved', '自动定位 · 测试市 · 晴');
+    await el('weatherLocate').click();
+    await waitText('weatherNote', '请在下方搜索城市');
+    await el('weatherCity').fill('测试');
+    await el('weatherSearch').click();
+    await el('weatherOptions').selectOption('1');
+    assert.deepEqual(actions, [{action: 'status'}]);
+    await el('weatherSave').click();
+    await waitText('weatherSaved', '手动位置 · 测试乙');
+    assert.deepEqual(actions.at(-1), {action: 'set', city: '测试乙', lat10: -124,
+        lon10: 342, open_meteo: true});
+    await el('weatherClear').click();
+    await waitText('weatherSaved', '天气已关闭');
+    await el('weatherAuto').click();
+    await waitText('weatherSaved', '自动定位 · 等待');
+    await page.evaluate(() => {
+        Object.defineProperty(window, 'isSecureContext', {value: true});
+        Object.defineProperty(navigator, 'geolocation', {
+            value: {getCurrentPosition: fn => fn({coords: {latitude: 20.019, longitude: -49.991}})}
+        });
+    });
+    await el('weatherLocate').click();
+    await waitText('weatherNote', '核对位置');
+    await el('weatherSave').click();
+    await waitText('weatherSaved', '手动位置 · 当前位置');
+    assert.deepEqual(actions.at(-1), {action: 'set', city: '当前位置', lat10: 200,
+        lon10: -500, open_meteo: true});
+    await el('weatherSettings').locator('summary').click();
+    console.log('PASS automatic weather, city selection, approximate phone location, clear and restore');
+}
+
 async function run() {
     const source = fs.readFileSync('main/boards/bread-compact-wifi-lcd/text_chat_server.cc', 'utf8');
     const html = source.match(/R"html\(([\s\S]*?)\)html"/)[1];
     const browser = await chromium.launch({executablePath: process.env.CHROMIUM});
     try {
-        const page = await browser.newPage({viewport: {width: 390, height: 844}});
+        const page = await browser.newPage({hasTouch: true, viewport: {width: 390, height: 844}});
         page.setDefaultTimeout(5000);
         const errors = [];
         page.on('pageerror', e => errors.push(e.message));
@@ -59,6 +231,8 @@ async function run() {
             assert.equal(new Set(await row.evaluateAll(bs => bs.map(b => b.offsetTop))).size, 1);
             assert(await el('displayPanel').evaluate(p => p.scrollWidth <= p.clientWidth + 1));
         }
+        await testMirror(page, el);
+        await testWeather(page, el, waitText);
         await el('displayAngle').selectOption('90');
         sync({volume: 55, brightness: 65, mic_muted: true, night: true, touch: 'CST836U（0x15 已响应）'});
         await waitText('quickVolume', '55%');
@@ -78,7 +252,14 @@ async function run() {
         sync({automatic: true});
         await waitText('nightHint', '等待机器人校时');
         await command(el('quickNight'), 'night', false);
-        sync({night: false, automatic: false, volume: 55});
+        sync({night: false, automatic: true, override_active: true, clock_valid: true});
+        await waitText('nightHint', '22:00 切回夜间');
+        assert(await el('automaticNight').isChecked());
+        sync({night: true});
+        await waitText('nightHint', '07:00 切回日间');
+        await command(el('automaticNight'), 'automatic', false);
+        sync({night: false, automatic: false, override_active: false, volume: 55});
+        await waitText('nightHint', '自动切换已关闭');
         for (const name of ['dim', 'brighten', 'vol_up', 'vol_down', 'next']) {
             await command(action(name), name);
             sync({});
@@ -93,7 +274,7 @@ async function run() {
         await command(el('quickNetwork'), 'network', true);
         sync({network: true});
         await waitText('quickNetwork', '返回主屏');
-        await page.locator('#panelTools summary').click();
+        await el('panelTools').getByText('网络和触控信息', {exact: true}).click();
         await waitText('quickInfo', '0x15 已响应');
         assert.equal(await el('quickInfo').locator('b').count(), 0);
         assert(await el('quickQr').isVisible());

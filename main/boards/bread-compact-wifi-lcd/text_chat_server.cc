@@ -10,6 +10,7 @@
 #include "display/display.h"
 #include "light_gateway_controller.h"
 #include "robot_lcd_display.h"
+#include "robot_weather.h"
 
 #include <esp_log.h>
 #include <cJSON.h>
@@ -88,9 +89,26 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     .panel-actions button{min-height:38px}
     #quickInfo{white-space:pre-wrap;overflow-wrap:anywhere;padding:8px 0;font-size:14px}
     #panelTools summary{font-size:14px;padding:5px 0;cursor:pointer}
+    #mirror{box-sizing:border-box;width:min(456px,96vw);max-width:96vw;max-height:98dvh;padding:16px;border:1px solid #334151;border-radius:20px;color:#f5f8fc;background:#121c28;box-shadow:0 22px 75px #0006}
+    #mirror::backdrop{background:#071220a8;backdrop-filter:blur(4px)}
+    .mirror-top,.mirror-foot{display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .mirror-top h2{margin:0;font-size:17px;font-weight:600}.mirror-top button{padding:0;width:36px;height:36px;border-radius:50%;background:#263545;color:#e4edf5;font-size:22px;cursor:pointer}
+    .mirror-top small,.mirror-foot{color:#a8bace;font-size:12px}.mirror-top small{margin-right:auto;font-variant-numeric:tabular-nums}
+    .mirror-foot{min-height:20px}.mirror-foot span:first-child{display:flex;align-items:center;gap:6px}
+    #mirrorStatus::before{content:"";width:7px;height:7px;background:#eeb653;border-radius:50%}
+    #mirror[data-live] #mirrorStatus::before{background:#56d6a0;box-shadow:0 0 0 3px #56d6a01c}
+    #mirrorStage{position:relative;width:min(100%,calc((100dvh - 158px) * var(--ratio,.75)));margin:16px auto;border-radius:5px;overflow:hidden;background:#060b11;box-shadow:0 0 0 5px #070c12}
+    #mirrorCanvas{display:block;width:100%;height:auto;touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer}
+    #mirrorMask{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:14px;color:#c8d9eb;font-size:14px;line-height:1.6;background:#060b11;pointer-events:none}
+    #mirrorMask:empty{display:none}#mirrorTap{position:absolute;pointer-events:none;opacity:0;width:22px;height:22px;margin:-13px 0 0 -13px;border:2px solid #50dffa;box-shadow:0 0 0 2px #123a50aa;border-radius:50%}
+    @media(max-height:480px){#mirror{padding:8px 14px}.mirror-top h2{font-size:15px}#mirrorStage{margin:8px auto;width:min(100%,calc((100dvh - 106px) * var(--ratio,.75)))}}
+    @media(max-width:355px){header{padding-inline:8px}.header-tools{gap:3px}h1{font-size:14px}.mirror-foot{font-size:11px}}
+    #weatherSettings .city-search{display:flex;align-items:center;gap:6px;margin:8px 0}
+    #weatherSettings input{margin:0;min-width:0;flex:1}#weatherSettings select[hidden]{display:none}
+    #weatherSettings p{line-height:1.6;margin:8px 0}#weatherSettings a{color:inherit}
   </style>
 </head>
-<body><main class="app"><header><h1>AI机器人</h1><div class="header-tools"><span id="state" class="state">连接中</span><button id="stopAll" class="secondary icon-button stop-button" type="button" title="结束当前任务并恢复待命" aria-label="结束当前任务并恢复待命" disabled>⏹</button><button id="standbyToggle" class="secondary icon-button" type="button" title="进入待机" aria-label="进入待机" aria-pressed="false" disabled>🎙</button><button id="muteToggle" class="secondary icon-button" type="button" title="静音" aria-label="静音" aria-pressed="false" disabled>🔊</button><button id="gatewayToggle" aria-controls="gateway" aria-expanded="false" class="secondary icon-button" type="button" title="设置" aria-label="设置">⚙</button></div></header>
+<body><main class="app"><header><h1>AI机器人</h1><div class="header-tools"><span id="state" class="state">连接中</span><button id="stopAll" class="secondary icon-button stop-button" type="button" title="结束当前任务并恢复待命" aria-label="结束当前任务并恢复待命" disabled>⏹</button><button id="standbyToggle" class="secondary icon-button" type="button" title="进入待机" aria-label="进入待机" aria-pressed="false" disabled>🎙</button><button id="muteToggle" class="secondary icon-button" type="button" title="静音" aria-label="静音" aria-pressed="false" disabled>🔊</button><button id="mirrorOpen" class="secondary icon-button" type="button" title="虚拟触摸屏" aria-label="虚拟触摸屏" aria-haspopup="dialog" aria-controls="mirror"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><rect x="2" y="3" width="20" height="15" rx="3"/><path d="M8 21h8m-4-3v3M8 11a4 4 0 0 1 8 0m-4 0v3"/></svg></button><button id="gatewayToggle" aria-controls="gateway" aria-expanded="false" class="secondary icon-button" type="button" title="设置" aria-label="设置">⚙</button></div></header>
 <section id="gateway" class="gateway" hidden>
   <div class="settings-tabs" role="tablist" aria-label="设置">
     <button id="volumeTab" class="secondary" type="button" role="tab" aria-controls="volumePanel" aria-selected="true">音量</button>
@@ -101,6 +119,7 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
   <div id="volumePanel" class="gateway-grid" role="tabpanel" aria-labelledby="volumeTab"><div class="volume-row"><input id="volumeSlider" type="range" min="0" max="100" step="1" value="70" aria-label="扬声器音量" disabled><span id="volumeValue" class="volume-value">70%</span></div><div class="hint">0% 等同静音；调到大于 0% 会自动解除静音。</div>
   </div>
   <div id="displayPanel" class="gateway-grid" role="tabpanel" aria-labelledby="displayTab" hidden>
+    <button type="button" class="secondary" id="mirrorSettings" aria-haspopup="dialog" aria-controls="mirror">打开虚拟触摸屏</button>
     <div id="panelTools" class="gateway-grid" hidden>
       <svg width="0" height="0" aria-hidden="true" style="position:absolute">
         <defs>
@@ -142,6 +161,28 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
       <details><summary>网络和触控信息</summary>
         <div id="quickInfo"></div>
         <canvas id="quickQr" width="165" height="165" role="img" aria-label="本机网页二维码" hidden></canvas>
+      </details>
+      <details id="weatherSettings">
+        <summary>待命天气与位置</summary>
+        <p id="weatherSaved" class="hint" role="status"></p>
+        <p class="hint">默认由 <a href="https://ipwhois.io/documentation" target="_blank" rel="noreferrer">ipwho.is</a>
+          按公网 IP 估算城市，可能与实际位置有偏差。手动保存后停止 IP 定位。搜索时城市名会发给
+          <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>。
+          机器人约每 30 分钟向该服务发送取整到 0.1° 的经纬度。手机仅在你点击定位时请求一次位置。</p>
+        <div class="panel-actions">
+          <button id="weatherAuto" type="button" class="secondary">恢复自动定位</button>
+          <button id="weatherLocate" type="button" class="secondary">使用手机定位</button>
+        </div>
+        <div class="city-search">
+          <input id="weatherCity" type="search" maxlength="40" aria-label="天气城市" placeholder="输入城市名，如深圳">
+          <button type="button" class="secondary" id="weatherSearch">搜索</button>
+        </div>
+        <select id="weatherOptions" aria-label="选择天气位置" hidden></select>
+        <p class="hint" role="status" id="weatherNote"></p>
+        <div class="panel-actions">
+          <button id="weatherSave" type="button" disabled>同意并保存位置</button>
+          <button id="weatherClear" type="button" class="secondary">关闭并清除位置</button>
+        </div>
       </details>
       <span id="quickResult" class="hint" role="status"></span>
     </div>
@@ -216,6 +257,16 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
   </div>
 </section>
 <section id="messages"><div class="msg system">此页面直接使用机器人当前绑定的小智智能体。</div></section><form id="form"><textarea id="input" maxlength="1024" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea><button id="send" disabled>发送</button></form></main>
+<dialog id="mirror" aria-labelledby="mirrorTitle">
+  <div class="mirror-top"><h2 id="mirrorTitle">虚拟触摸屏</h2><small id="mirrorSize"></small>
+    <button type="button" id="mirrorClose" aria-label="关闭虚拟触摸屏" autofocus>×</button>
+  </div>
+  <div id="mirrorStage">
+    <canvas id="mirrorCanvas" width="240" height="320" aria-label="机器人实时屏幕，轻点画面进行操作"></canvas>
+    <div id="mirrorMask">正在连接机器人…</div><i id="mirrorTap"></i>
+  </div>
+  <div class="mirror-foot"><span id="mirrorStatus" role="status">连接中</span><span id="mirrorTip">轻点操作 · 双击表情对话</span></div>
+</dialog>
 <script src="/wake-pinyin.js"></script>
 <script>
 const box=document.querySelector('#messages'),input=document.querySelector('#input'),button=document.querySelector('#send'),state=document.querySelector('#state'),gateway=document.querySelector('#gateway'),gatewayResult=document.querySelector('#gatewayResult'),stopButton=document.querySelector('#stopAll'),standbyButton=document.querySelector('#standbyToggle'),muteButton=document.querySelector('#muteToggle'),volumeSlider=document.querySelector('#volumeSlider'),volumeValue=document.querySelector('#volumeValue'),wakeWordSelect=document.querySelector('#wakeWordMode'),wakeWordResult=document.querySelector('#wakeWordResult');let ws,assistantReply=null,audioMuted=false,microphoneStandby=false,last={role:'',text:'',at:0};
@@ -328,7 +379,7 @@ function receiveMessage(message){
     }
 }
 function connect(){
-    ws=new WebSocket(`ws://${location.host}/ws`);
+    ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');
     ws.onopen=()=>{state.textContent='已连接';state.classList.add('online');state.classList.remove('offline');button.disabled=false;ws.send(JSON.stringify({type:'audio_state'}));ws.send(JSON.stringify({type:'microphone_state'}));ws.send(JSON.stringify({type:'wake_word_state'}));sendWakeSetup('status');ws.send(JSON.stringify({type:'stop_state'}))};
     ws.onclose=()=>{stopWakePolling();assistantReply=null;state.textContent='已断网';state.classList.remove('online');state.classList.add('offline');button.disabled=true;stopButton.disabled=true;standbyButton.disabled=true;muteButton.disabled=true;volumeSlider.disabled=true;setTimeout(connect,1500)};
     ws.addEventListener('open',()=>{
@@ -375,7 +426,10 @@ function renderPanel(m){
     quick('panelPad').classList.toggle('night',m.night);
     quick('quickNight').setAttribute('aria-pressed',String(m.night));
     quick('automaticNight').checked=m.automatic;
-    quick('nightHint').textContent=m.automatic&&!m.clock_valid?'等待机器人校时':(m.night?'夜间模式':'日间模式')+' · 点月亮切换并关闭自动模式';
+    const next=m.night?'07:00 切回日间':'22:00 切回夜间';
+    const policy=!m.automatic?'自动切换已关闭':!m.clock_valid?'等待机器人校时':
+        m.override_active?'临时切换，下次 '+next:'按时段自动切换';
+    quick('nightHint').textContent=(m.night?'夜间模式':'日间模式')+' · '+policy;
     quick('quickBrightness').textContent=m.brightness+'%';
     stepKey('dim').disabled=m.brightness<=10;
     stepKey('brighten').disabled=m.brightness>=100;
@@ -747,6 +801,222 @@ standbyButton.onclick=()=>{if(!ws||ws.readyState!==1)return;standbyButton.disabl
 volumeSlider.oninput=()=>{volumeValue.textContent=volumeSlider.value+'%'};
 volumeSlider.onchange=()=>{if(!ws||ws.readyState!==1)return;const volume=Number(volumeSlider.value);volumeSlider.disabled=true;ws.send(JSON.stringify({type:'set_volume',volume}));setTimeout(()=>{if(volumeSlider.disabled&&ws.readyState===1)ws.send(JSON.stringify({type:'audio_state'}))},1000)};
 document.querySelector('#form').onsubmit=e=>{e.preventDefault();const text=input.value.trim();if(!text||ws.readyState!==1)return;ws.send(JSON.stringify({type:'chat',text}));add('user',text);input.value='';input.focus()};input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();button.click()}};connect();
+
+// Only request pixels while the dialog is in the foreground. Keep at most one HTTP request
+// in flight, never retry a tap, and discard obsolete responses after closing or reconnecting.
+(()=>{
+    const el=id=>document.getElementById(id);
+    const dialog=el('mirror'),canvas=el('mirrorCanvas'),ctx=canvas.getContext('2d',{alpha:false});
+    const mask=el('mirrorMask'),status=el('mirrorStatus'),size=el('mirrorSize'),tip=el('mirrorTip');
+    let sequence=0,layout=0,run=0,timer,request,down,image;
+    const taps=[];
+    function clear(label,reason){
+        sequence=layout=0;taps.length=0;down=null;
+        dialog.removeAttribute('data-live');
+        ctx.clearRect(0,0,canvas.width,canvas.height);
+        size.textContent=tip.textContent='';
+        status.textContent=label;mask.textContent=reason;
+    }
+    function draw(bytes){
+        const v=new DataView(bytes),w=v.getUint16(4,true),h=v.getUint16(6,true);
+        const format=v.getUint8(3),next=v.getUint32(12,true);
+        if(v.getUint16(0)!==0x585a||v.getUint8(2)!==1||format>2||!next||
+            !((w===240&&h===320)||(w===320&&h===240)))throw Error('frame');
+        if(!image||canvas.width!==w||canvas.height!==h){
+            canvas.width=w;canvas.height=h;
+            el('mirrorStage').style.setProperty('--ratio',w/h);
+            image=ctx.createImageData(w,h);
+        }
+        if(format===2){
+            if(bytes.byteLength!==16)throw Error('sleep');
+            ctx.clearRect(0,0,w,h);
+        }else{
+            let i=0;
+            const pixels=image.data;
+            for(let offset=16;offset<bytes.byteLength;){
+                const count=format?v.getUint16(offset,true):1;
+                if(format)offset+=2;
+                const c=v.getUint16(offset,true);offset+=2;
+                if(!count||i+count*4>pixels.length)throw Error('run');
+                const r=c>>11,g=c>>5&63,b=c&31;
+                for(let n=0;n<count;n++){
+                    pixels[i++]=r<<3|r>>2;pixels[i++]=g<<2|g>>4;
+                    pixels[i++]=b<<3|b>>2;pixels[i++]=255;
+                }
+            }
+            if(i!==pixels.length)throw Error('size');
+            ctx.putImageData(image,0,0);
+        }
+        if(layout!==next){down=null;taps.length=0}
+        layout=next;sequence=v.getUint32(8,true);
+        dialog.setAttribute('data-live','');
+        size.textContent=w+' × '+h;
+        status.textContent=format===2?'已息屏':'实时画面';
+        mask.textContent=format===2?'轻点屏幕唤醒机器人':'';
+        tip.textContent=format===2?'首次点击仅唤醒':'轻点操作 · 双击表情对话';
+    }
+    async function update(id){
+        if(id!==run||!dialog.open||document.hidden||request)return;
+        const tap=taps.shift();
+        const words=tap&&tap.layout===layout&&performance.now()-tap.time<450
+            ?[layout,tap.x,tap.y]:[sequence];
+        const body=new DataView(new ArrayBuffer(words.length*4));
+        words.forEach((word,i)=>body.setUint32(4*i,word,true));
+        const controller=request=new AbortController();
+        const timeout=setTimeout(()=>controller.abort(),2200);
+        let delay=words.length===3?35:115;
+        try{
+            const response=await fetch('/api/screen',{method:'POST',body:body.buffer,
+                headers:{'X-Robot-Screen':'1'},signal:controller.signal,cache:'no-store'});
+            const bytes=await response.arrayBuffer();
+            if(id!==run)return;
+            switch(response.status){
+                case 200:draw(bytes);break;
+                case 204:break;
+                case 202:case 409:clear('同步中','正在更新画面…');delay=50;break;
+                case 403:clear('已暂停','当前画面仅在机器人上显示');delay=700;break;
+                case 404:case 501:clear('不可用','当前固件或屏幕不支持虚拟触控');delay=-1;break;
+                case 503:clear('设备忙','正在重新连接…');delay=600;break;
+                default:throw Error('screen');
+            }
+        }catch{
+            if(id===run){clear('连接中断','正在重新连接机器人…');delay=900}
+        }finally{
+            clearTimeout(timeout);
+            if(id===run){
+                request=null;
+                if(delay>=0)timer=setTimeout(()=>update(id),taps.length?0:delay);
+            }
+        }
+    }
+    function stop(){
+        ++run;clearTimeout(timer);
+        if(request)request.abort();
+        request=null;clear('连接中','正在连接机器人…');
+    }
+    function resume(){
+        stop();
+        if(dialog.open&&!document.hidden)update(run);
+    }
+    canvas.onpointerdown=e=>{
+        if(!layout||!e.isPrimary||e.button!==0)return;
+        e.preventDefault();
+        canvas.setPointerCapture(e.pointerId);
+        down={pointer:e.pointerId,x:e.clientX,y:e.clientY};
+    };
+    canvas.onpointercancel=()=>{down=null};
+    canvas.onpointerup=e=>{
+        const start=down;
+        if(!start||start.pointer!==e.pointerId)return;
+        down=null;
+        if(!layout||Math.hypot(start.x-e.clientX,start.y-e.clientY)>12||taps.length>=2)return;
+        const rect=canvas.getBoundingClientRect(),x=e.clientX-rect.left,y=e.clientY-rect.top;
+        if(x<0||y<0||x>=rect.width||y>=rect.height)return;
+        taps.push({layout,x:Math.floor(x*canvas.width/rect.width),
+            y:Math.floor(y*canvas.height/rect.height),time:performance.now()});
+        const ring=el('mirrorTap');
+        ring.style.left=x+'px';ring.style.top=y+'px';
+        ring.animate?.([{opacity:1,transform:'scale(.5)'},{opacity:0,transform:'scale(1.6)'}],300);
+        if(!request){clearTimeout(timer);update(run)}
+    };
+    el('mirrorOpen').onclick=el('mirrorSettings').onclick=()=>{dialog.showModal();resume()};
+    el('mirrorClose').onclick=()=>dialog.close();
+    dialog.onclose=stop;
+    document.addEventListener('visibilitychange',resume);
+    window.addEventListener('pagehide',stop);
+    window.addEventListener('pageshow',resume);
+})();
+
+(()=>{
+    const el=id=>document.getElementById('weather'+id);
+    const details=el('Settings'),city=el('City'),list=el('Options'),save=el('Save');
+    const note=text=>{el('Note').textContent=text};
+    let choices=[],lookup=0,busy=false,poll,ticket=0;
+    function reset(){
+        ++lookup;list.replaceChildren();choices=[];save.disabled=true;list.hidden=true;
+        return lookup;
+    }
+    function show(id,places){
+        if(id!==lookup)return;
+        choices=places.filter(p=>Number.isFinite(p.latitude)&&Number.isFinite(p.longitude)&&p.name)
+            .map(p=>({city:Array.from(p.name).slice(0,12).join(''),
+                lat10:Math.round(p.latitude*10),lon10:Math.round(p.longitude*10),
+                label:[p.name,p.admin1,p.country].filter(Boolean).join(' · ')}));
+        choices.forEach((p,i)=>list.add(new Option(p.label,String(i))));
+        list.hidden=save.disabled=!choices.length;
+        note(choices.length?'请核对位置后保存。':'未找到城市，请尝试拼音或附近的大城市。');
+    }
+    async function settings(action='status',params={}){
+        if(busy)return;
+        const edit=action!=='status',id=++ticket;
+        clearTimeout(poll);
+        if(edit){
+            busy=true;
+            for(const name of ['Save','Auto','Clear','Locate','Search','City'])el(name).disabled=true;
+        }
+        try{
+            const r=await fetch('/api/weather',{method:'POST',headers:{'X-Robot-Screen':'1',
+                'Content-Type':'application/json'},body:JSON.stringify({action,...params}),cache:'no-store'});
+            if(!r.ok)throw Error('settings');
+            const data=await r.json();
+            if(id!==ticket)return;
+            const auto=data.mode==='auto',off=data.mode==='off';
+            const source=auto?'自动定位':'手动位置';
+            const result=data.weather||(data.waiting?'等待联网校时和待命更新':
+                auto&&!data.city?'未取得城市，可手动选择':'天气暂不可用，稍后重试');
+            el('Saved').textContent=off?'天气已关闭，待命时显示日期':
+                [source,data.city,result].filter(Boolean).join(' · ');
+            if(edit){reset();city.value='';note(off?'已清除位置。':auto?'已恢复自动定位。':'已保存手动位置。')}
+            if(details.open&&!document.hidden&&!off&&!data.weather&&data.waiting)
+                poll=setTimeout(()=>settings(),5000);
+        }catch{
+            if(id===ticket)note('未能'+(edit?'保存':'读取')+'天气设置，请检查机器人连接。');
+        }finally{
+            if(edit){
+                busy=false;
+                for(const name of ['Auto','Clear','Locate','Search','City'])el(name).disabled=false;
+                save.disabled=!choices.length;
+            }
+        }
+    }
+    details.ontoggle=()=>{
+        clearTimeout(poll);
+        if(details.open)settings();
+        else reset();
+    };
+    el('Locate').onclick=()=>{
+        const id=reset();
+        if(!window.isSecureContext||!navigator.geolocation){
+            note('当前网页不支持手机定位，请在下方搜索城市。');city.focus();return;
+        }
+        note('正在请求一次手机定位…');
+        navigator.geolocation.getCurrentPosition(p=>{
+            show(id,[{name:'当前位置',latitude:p.coords.latitude,longitude:p.coords.longitude}]);
+        },()=>{if(id===lookup)note('定位不可用，请改用城市搜索。')},
+        {timeout:9000,maximumAge:300000,enableHighAccuracy:false});
+    };
+    city.oninput=()=>{reset();note('')};
+    city.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();el('Search').click()}};
+    el('Search').onclick=async()=>{
+        const id=reset(),q=city.value.trim();
+        if(q.length<2){note('请至少输入两个字。');return}
+        note('正在查找城市…');
+        try{
+            const r=await fetch('https://geocoding-api.open-meteo.com/v1/search?language=zh&count=8&name='+
+                encodeURIComponent(q),{credentials:'omit',referrerPolicy:'no-referrer'});
+            if(!r.ok)throw Error('search');
+            show(id,(await r.json()).results||[]);
+        }catch{if(id===lookup)note('城市搜索暂不可用，请检查手机网络。')}
+    };
+    save.onclick=()=>{
+        const place=choices[list.selectedIndex];
+        if(!place)return;
+        const {city,lat10,lon10}=place;
+        settings('set',{city,lat10,lon10,open_meteo:true});
+    };
+    el('Auto').onclick=()=>{reset();settings('auto')};
+    el('Clear').onclick=()=>{reset();settings('clear')};
+})();
 </script></body></html>)html";
 
 const char* TAG = "TextChatServer";
@@ -787,6 +1057,7 @@ TextChatServer& TextChatServer::GetInstance() {
 esp_err_t TextChatServer::IndexHandler(httpd_req_t* req) {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
     return httpd_resp_send(req, kIndexHtml, HTTPD_RESP_USE_STRLEN);
 }
 
@@ -795,6 +1066,91 @@ esp_err_t TextChatServer::WakePinyinHandler(httpd_req_t* req) {
     extern const unsigned char end[] asm("_binary_wake_pinyin_js_end");
     httpd_resp_set_type(req, "application/javascript; charset=utf-8");
     return httpd_resp_send(req, reinterpret_cast<const char*>(start), end - start);
+}
+
+static bool SameOriginRequest(httpd_req_t* req) {
+    // A cross-origin form cannot supply this header. Never enable CORS on this route.
+    char version[4]{}, host[80]{}, origin[88]{};
+    if (httpd_req_get_hdr_value_str(req, "X-Robot-Screen", version, sizeof(version)) != ESP_OK ||
+        std::strcmp(version, "1") != 0 ||
+        httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK ||
+        (httpd_req_get_hdr_value_len(req, "Origin") &&
+         (httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) != ESP_OK ||
+          !((std::strncmp(origin, "http://", 7) == 0 && std::strcmp(origin + 7, host) == 0) ||
+            (std::strncmp(origin, "https://", 8) == 0 && std::strcmp(origin + 8, host) == 0))))) {
+        return false;
+    }
+    return true;
+}
+
+static esp_err_t WeatherHandler(httpd_req_t* req) {
+    if (!SameOriginRequest(req))
+        return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Same origin required");
+    if (!req->content_len || req->content_len > 256)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid weather request");
+    std::string body(req->content_len, '\0');
+    for (size_t received = 0; received < body.size();) {
+        int n = httpd_req_recv(req, body.data() + received, body.size() - received);
+        if (n <= 0)
+            return ESP_FAIL;
+        received += n;
+    }
+    std::string result;
+    if (body[0] != '{' || body.find_first_of("[{", 1) != std::string::npos ||
+        body.find('\0') != std::string::npos || !RobotWeather::Instance().Configure(body, result))
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid weather settings");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, result.c_str(), result.size());
+}
+
+esp_err_t TextChatServer::ScreenHandler(httpd_req_t* req) {
+    if (!SameOriginRequest(req))
+        return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Same origin required");
+    // Little-endian uint32 words: [last sequence] or [layout, x, y].
+    uint32_t request[3]{};
+    if (req->content_len != sizeof(uint32_t) && req->content_len != sizeof(request))
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid screen request");
+    size_t offset = 0;
+    while (offset < req->content_len) {
+        int n = httpd_req_recv(req, reinterpret_cast<char*>(request) + offset,
+                               req->content_len - offset);
+        if (n <= 0)
+            return ESP_FAIL;
+        offset += n;
+    }
+
+    using Result = RobotMirror::Result;
+    RobotMirror::Packet packet;
+    auto* display = GetInstance().display_;
+    auto result = display ? display->ScreenRequest(request, offset == sizeof(request), packet)
+                          : Result::Unsupported;
+    httpd_resp_set_type(req, "application/octet-stream");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    switch (result) {
+        case Result::Frame:
+            packet.Compress();
+            return httpd_resp_send(req, static_cast<const char*>(packet.data.get()), packet.size);
+        case Result::Pending:
+            httpd_resp_set_status(req, "202 Accepted");
+            break;
+        case Result::Unchanged:
+            httpd_resp_set_status(req, "204 No Content");
+            break;
+        case Result::Blocked:
+            httpd_resp_set_status(req, "403 Forbidden");
+            break;
+        case Result::Stale:
+            httpd_resp_set_status(req, "409 Conflict");
+            break;
+        case Result::Busy:
+            httpd_resp_set_status(req, "503 Service Unavailable");
+            break;
+        case Result::Unsupported:
+            httpd_resp_set_status(req, "501 Not Implemented");
+            break;
+    }
+    return httpd_resp_send(req, nullptr, 0);
 }
 
 esp_err_t TextChatServer::WebSocketHandler(httpd_req_t* req) {
@@ -1215,6 +1571,18 @@ bool TextChatServer::Start(uint16_t port) {
         .handler = IndexHandler,
         .user_ctx = nullptr,
     };
+    const httpd_uri_t weather_uri = {
+        .uri = "/api/weather",
+        .method = HTTP_POST,
+        .handler = WeatherHandler,
+        .user_ctx = nullptr,
+    };
+    const httpd_uri_t screen_uri = {
+        .uri = "/api/screen",
+        .method = HTTP_POST,
+        .handler = ScreenHandler,
+        .user_ctx = nullptr,
+    };
     const httpd_uri_t pinyin_uri = {
         .uri = "/wake-pinyin.js",
         .method = HTTP_GET,
@@ -1247,6 +1615,8 @@ bool TextChatServer::Start(uint16_t port) {
         .user_ctx = nullptr,
     };
     if (httpd_register_uri_handler(server, &index_uri) != ESP_OK ||
+        httpd_register_uri_handler(server, &weather_uri) != ESP_OK ||
+        httpd_register_uri_handler(server, &screen_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &pinyin_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &websocket_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &gateway_config_get_uri) != ESP_OK ||
@@ -1618,6 +1988,7 @@ void TextChatServer::PublishDisplayState(bool saved, const char* error, bool pan
         cJSON_AddBoolToObject(root, "panel", true);
         cJSON_AddBoolToObject(root, "night", p.night);
         cJSON_AddBoolToObject(root, "automatic", p.automatic);
+        cJSON_AddBoolToObject(root, "override_active", p.override_active);
         cJSON_AddBoolToObject(root, "clock_valid", p.clock_valid);
         cJSON_AddBoolToObject(root, "asleep", p.asleep);
         cJSON_AddBoolToObject(root, "network", p.network);
