@@ -222,6 +222,72 @@ async function testAgenda(page,el,waitText){
     console.log('PASS hourly interval, sound, reminder add/edit/pause/enable/snooze/delete');
 }
 
+async function testChineseWake(page, el, send, messages, waitText) {
+    await el('wakeTab').click();
+    const saved = {type:'wake_setup', available:true, custom_enabled:true, trial:0,
+        language_mode:'bilingual', korean_available:true, korean_word:'오픈클로',
+        saved_word:'小智管家', saved_pinyin:'xiao zhi guan jia', results:[0,0,0],
+        active_words:['小智管家','오픈클로']};
+    const reply = (action, changes={}) => send({...saved, action, ...changes});
+    const command = async (button, action, trial=0, extra={}) => {
+        const start = messages.length;
+        await el(button).click();
+        for (let i=0; i<60; ++i) {
+            const req = messages.slice(start).find(m=>m.type==='wake_setup' && m.action===action);
+            if (req) {
+                assert.deepEqual(req, {type:'wake_setup', action, trial, ...extra});
+                return;
+            }
+            await page.waitForTimeout(15);
+        }
+        assert.fail('No wake request for ' + action);
+    };
+    reply('status');
+    await waitText('currentChineseWake', saved.saved_word);
+    assert.equal(await el('customWakePinyin').inputValue(), saved.saved_pinyin);
+    const mode = el('wakeSetupMode');
+    await mode.selectOption('default');
+    await command('useDefaultWake', 'default');
+    reply('default', {custom_enabled:false,active_words:['你好小智','Hi ESP',saved.korean_word]});
+    await waitText('currentChineseWake','你好小智');
+    await mode.selectOption('custom');
+    await command('useSavedWake','custom');
+    reply('custom');
+    await waitText('currentChineseWake',saved.saved_word);
+    assert(await el('enableKoreanWake').isChecked());
+    assert(await el('enableChineseWake').isChecked());
+    await el('customWakeWord').fill('小智同学');
+    assert.equal(await el('customWakePinyin').inputValue(), 'xiao zhi tong xue');
+    const draft = {word:'小智同学', pinyin:'xiao zhi tong xue'};
+    await command('startWakeTrial','start',0,draft);
+    reply('start',{trial:41});
+    await el('wakeTrial').waitFor();
+    assert(await el('saveWakeTrial').isDisabled());
+    assert(await el('enableChineseWake').isDisabled());
+    await command('cancelWakeTrial','cancel',41);
+    reply('cancel');
+    await el('wakeTrial').waitFor({state:'hidden'});
+    assert.equal(await el('currentChineseWake').textContent(), saved.saved_word);
+    await command('startWakeTrial','start',0,draft);
+    reply('start',{trial:42});
+    for (const results of [[-1,0,0],[-1,1,0],[-1,1,-1]]) {
+        await command('listenWakeTrial','listen',42);
+        reply('status',{trial:42,results});
+        if (results.includes(0)) {
+            await page.waitForFunction(()=>!document.querySelector('#listenWakeTrial').disabled);
+            assert(await el('saveWakeTrial').isDisabled());
+        }
+    }
+    await command('saveWakeTrial','save',42);
+    reply('save',{saved_word:draft.word,saved_pinyin:draft.pinyin,
+                  active_words:[draft.word,saved.korean_word]});
+    await waitText('currentChineseWake',draft.word);
+    assert(await el('wakeTrial').isHidden());
+    await el('displayTab').click();
+    await waitText('quickVolume','35%');
+    console.log('PASS Chinese default/custom switch, offline pinyin, trial, cancel and save');
+}
+
 async function run() {
     const board = 'main/boards/bread-compact-wifi-lcd/';
     const source = fs.readFileSync(board + 'text_chat_server.cc', 'utf8');
@@ -241,6 +307,8 @@ async function run() {
         await page.route('**/*', route => {
             const path = new URL(route.request().url()).pathname;
             if (path === '/') return route.fulfill({body: html, contentType: 'text/html; charset=utf-8'});
+            if (path === '/wake-pinyin.js') return route.fulfill({
+                body:fs.readFileSync(board + 'vendor/wake_pinyin.js'), contentType:'application/javascript'});
             if (path === '/api/gateway/config') return route.fulfill({json: {token_configured: false}});
             return route.fulfill({body: ''});
         });
@@ -285,6 +353,7 @@ async function run() {
             assert.equal(new Set(await row.evaluateAll(bs => bs.map(b => b.offsetTop))).size, 1);
             assert(await el('displayPanel').evaluate(p => p.scrollWidth <= p.clientWidth + 1));
         }
+        await testChineseWake(page, el, send, messages, waitText);
         await testMirror(page, el);
         await testWeather(page, el, waitText);
         await testAgenda(page, el, waitText);

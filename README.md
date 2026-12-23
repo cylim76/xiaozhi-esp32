@@ -8,6 +8,8 @@
 
 从 [当前状态](docs/STATUS.md)、[接手指南](docs/HANDOVER.md) 与 [文档索引](docs/INDEX.md) 开始。构建入口是 `python scripts/build.py bread-compact-wifi-lcd --name bread-compact-wifi-lcd`，先按 [开发说明](docs/DEVELOPMENT.md) 激活 ESP-IDF 6.x。固件下载与烧录见 [firmware](firmware/README.md)。
 
+在 Ubuntu 24.04 的项目根目录运行 `bash deploy.sh --check` 做离线检查，`sudo bash deploy.sh` 一键部署 MCP 搜索，`sudo bash deploy.sh ko-wake` 部署本机韩语模型服务。详见[部署选择与配置](deploy_mcp_service/README.md)。[中文自定义唤醒词](docs/SOFTWARE.md#中文唤醒词切换)在机器人本地配置。
+
 ## Introduction
 
 👉 [Human: Give AI a camera vs AI: Instantly finds out the owner hasn't washed hair for three days【bilibili】](https://www.bilibili.com/video/BV1bpjgzKEhd/)

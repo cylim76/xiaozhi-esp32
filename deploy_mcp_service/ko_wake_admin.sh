@@ -11,6 +11,7 @@ unit=/etc/systemd/system/$service
 
 usage() {
     cat <<'EOF'
+bash deploymcp.sh ko-wake deploy [--tls FULLCHAIN.pem PRIVKEY.pem [PORT]]
 bash deploymcp.sh ko-wake install
 bash deploymcp.sh ko-wake install --tls FULLCHAIN.pem PRIVKEY.pem [PORT]
 bash deploymcp.sh ko-wake public-ip PUBLIC_IPV4 [HTTPS_PORT]
@@ -118,6 +119,35 @@ PY
     die "启动验证失败。请查看 journalctl -u $service。"
 }
 
+deploy_service() {
+    # An unqualified repeat must not replace an existing HTTPS unit with plain HTTP.
+    if (( $# == 0 )) && [[ -f $unit ]]; then
+        systemctl enable --now "$service"
+        systemctl is-active --quiet "$service" || die '已有韩语服务未运行，请检查服务日志。'
+        printf '已复用 %s，保留监听地址、证书和配对数据。\n' "$service"
+        return
+    fi
+    if (( $# )); then
+        [[ $1 == --tls && ( $# == 3 || $# == 4 ) ]] || { usage >&2; exit 2; }
+        [[ -r $2 && -r $3 ]] || die '无法读取证书或私钥。'
+        local port=${4:-443}
+        [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || die 'HTTPS 端口号无效。'
+    fi
+    local packages=()
+    if ! python3 -c 'import sys, ensurepip, venv; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+        packages+=(python3 python3-venv)
+    fi
+    command -v ffmpeg >/dev/null || packages+=(ffmpeg)
+    command -v openssl >/dev/null || packages+=(openssl)
+    if (( ${#packages[@]} )); then
+        apt-get update
+        apt-get install -y ca-certificates "${packages[@]}"
+    fi
+    python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || die '韩语服务需要 Python 3.11 或更高版本。'
+    install_service "$@"
+    printf '韩语模型服务已启动。可通过 bash deploy_mcp_service/deploymcp.sh ko-wake pair-code 生成配对码。\n'
+}
+
 install_public_ip() {
     (( $# >= 1 && $# <= 2 )) || die '请提供公网 IPv4 地址，可选填 HTTPS 端口。'
     local ip=$1 port=${2:-443}
@@ -193,6 +223,7 @@ shift
 exec 9>/run/lock/xiaozhi-ko-wake.lock
 flock -x 9
 case $command in
+    deploy) deploy_service "$@" ;;
     install) install_service "$@" ;;
     public-ip) install_public_ip "$@" ;;
     tls-sync)

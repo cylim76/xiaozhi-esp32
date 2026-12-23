@@ -270,6 +270,62 @@ def read_new_credentials(model=DEFAULT_MODEL):
                        input(f"OpenAI 模型 [{model}]：").strip() or model)
 
 
+def deployment_credentials(source):
+    """Read the supplied root-only file without sourcing shell expressions."""
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+            raise OperationError("部署配置必须是 root 持有且只有 root 可读的普通文件。")
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise OperationError("部署配置超过 16 KiB。")
+    return Credentials.parse(raw)
+
+
+def deploy_instance(name, source=None):
+    """Provision one instance, preserving other agents and existing credentials."""
+    service = unit_name(name)
+    path = agent_file(name)
+    if AGENTS.parent.is_symlink() or AGENTS.is_symlink() or path.is_symlink():
+        raise OperationError("拒绝通过符号链接操作实例配置。")
+    cfg = deployment_credentials(source) if source is not None else None
+    existing = path.exists()
+    if existing:
+        previous = Credentials.parse(path.read_bytes())
+        if cfg is not None and cfg != previous:
+            raise OperationError(f"{name} 已有不同配置。请在管理菜单中修改，未覆盖原配置。")
+        cfg = previous
+    elif cfg is None:
+        if not sys.stdin.isatty():
+            raise OperationError("首次部署需要交互终端，或通过 --env-file 指定配置。")
+        cfg = read_new_credentials()
+    check_endpoint(cfg.endpoint, excluded=(name,))
+    prepare_runtime()
+    ensure_template()
+    if existing:
+        # Repeating a successful deployment should never drop a live connection.
+        running, autostart = active(service), enabled(service)
+        try:
+            if not autostart:
+                systemctl("enable", service)
+            if not running:
+                systemctl("start", service)
+                wait_connected(service)
+        except BaseException:
+            if not running:
+                systemctl("stop", service, check=False)
+            if not autostart:
+                systemctl("disable", service, check=False)
+            raise
+        if running:
+            print(f"{service} 已在运行，保留当前配置与连接，已启用开机自启。")
+            return
+    else:
+        apply_instances({name: Agent(cfg.model, True, True, cfg)})
+    print(f"{service} 已启用开机自启，已连接小智并启动搜索工具。")
+
+
 def apply_instances(records):
     """Replace only the selected configurations and roll back on an unsuccessful start."""
     previous = {}
@@ -564,6 +620,9 @@ def main():
     commands.add_parser("backup-menu")
     commands.add_parser("status")
     commands.add_parser("print-template")
+    deploy = commands.add_parser("deploy", help="部署并启动搜索实例，复用已有配置")
+    deploy.add_argument("--instance", default="home")
+    deploy.add_argument("--env-file", type=Path)
     migration = commands.add_parser("migrate")
     migration.add_argument("--instance", required=True)
     migration.add_argument("--backup-dir", type=Path, default=Path("/var/backups/xiaozhi-mcp"))
@@ -579,7 +638,9 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise OperationError("另一个 MCP 管理操作正在运行。") from exc
-        if options.operation == "migrate":
+        if options.operation == "deploy":
+            deploy_instance(options.instance, options.env_file)
+        elif options.operation == "migrate":
             file = options.passphrase_file
             if file:
                 info = file.lstat()

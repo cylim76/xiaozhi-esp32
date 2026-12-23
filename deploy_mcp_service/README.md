@@ -1,5 +1,35 @@
 # 小智 MCP 多智能体部署与管理
 
+## 从项目根目录一键部署
+
+适用于 Ubuntu 24.04 LTS、systemd 和 Python 3。选择可信的源码检出，在含有 `deploy.sh` 的目录操作。中文自定义词在机器人本地识别，无需安装任何服务器。搜索和韩语模型是两个各自独立的可选服务。
+
+| 需求 | 命令 |
+| --- | --- |
+| 离线检查脚本、内嵌程序和依赖清单 | `bash deploy.sh --check` |
+| 安装并启动 MCP 搜索实例 home | `sudo bash deploy.sh` |
+| 新增独立搜索实例 office | `sudo bash deploy.sh mcp --instance office` |
+| 安装只监听本机的韩语模型服务 | `sudo bash deploy.sh ko-wake` |
+| 依次部署 MCP 和本机韩语模型服务 | `sudo bash deploy.sh all --instance home` |
+| 查看运行状态 | `sudo bash deploy.sh status` |
+| 进入原管理菜单 | `sudo bash deploy.sh menu` |
+
+首次安装 MCP 会询问小智接入点、OpenAI API Key 和模型。使用当前账号可用的模型。脚本准备共享程序、依赖和 systemd 模板，然后启用实例并检查连接和搜索工具进程。重复运行会复用已有凭据和运行中的连接。已停止的实例会重新启动。新实例连接失败时回退该实例，其他实例保持原状。已有配置和输入文件冲突时会停止，请通过菜单修改。组合部署按顺序执行，第二项失败时保留第一项，可单独重试失败的服务。
+
+无人值守安装可在服务器上预先准备仅 root 能读的普通文件（例如 `/root/xiaozhi.env`，权限 0600）。用安全的编辑器填写下面三行。接入点和密钥必须替换成真实值，模型可省略以使用管理器的默认值。不要放进仓库、命令行或聊天记录。
+
+```dotenv
+MCP_ENDPOINT='wss://example.invalid/REPLACE_ME'
+OPENAI_API_KEY='REPLACE_ME'
+OPENAI_MODEL='REPLACE_ME'
+```
+
+```bash
+sudo bash deploy.sh mcp --instance home --env-file /root/xiaozhi.env
+```
+
+韩语服务首次默认绑定 `127.0.0.1:18765`，机器人直连时需要可达的 HTTPS 地址。使用现有证书和密钥可运行 `sudo bash deploy.sh ko-wake --tls /path/to/fullchain.pem /path/to/privkey.pem 8443`。未指定证书时再次部署会复用原服务，不改已有监听方式。首次安装会补齐 Python venv、FFmpeg 等依赖。以下旧版命令均从 `deploy_mcp_service/` 子目录执行，仍可用于证书、配对和管理。
+
 ## 韩语自定义唤醒服务
 
 韩语模型服务是独立的 systemd 服务，同一实例可以给多台机器人生成模型。每台机器人使用自己的配对凭据。Linux 需要 Python 3.11 或更高版本、Python venv 和 FFmpeg。
