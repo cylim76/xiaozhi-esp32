@@ -9,7 +9,7 @@ set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "")
 set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "")
 set(CONFIG_LV_USE_THORVG_INTERNAL OFF CACHE BOOL "")
 add_subdirectory("${ROOT}/managed_components/lvgl__lvgl" lvgl)
-add_executable(panel_test panel_test.cc "${BOARD}/robot_panel.cc" "${BOARD}/robot_mirror.cc"
+add_executable(panel_test panel_test.cc "${BOARD}/robot_panel.cc" "${BOARD}/robot_mirror.cc" "${BOARD}/robot_clock_face.cc"
     "${FONTS}/src/font_material_symbols_30_4.c"
     "${FONTS}/src/font_noto_sans_basic_20_4.c")
 target_include_directories(panel_test PRIVATE "${BOARD}" "${FONTS}/include")
@@ -29,3 +29,6 @@ set(CJSON "${ROOT}/managed_components/espressif__cjson/cJSON")
 add_executable(weather_test weather_test.cc "${CJSON}/cJSON.c")
 target_include_directories(weather_test PRIVATE "${STUBS}" "${BOARD}" "${CJSON}")
 add_test(NAME weather COMMAND weather_test)
+add_executable(agenda_test agenda_test.cc "${BOARD}/robot_agenda.cc" "${CJSON}/cJSON.c")
+target_include_directories(agenda_test PRIVATE "${BOARD}" "${CJSON}")
+add_test(NAME agenda COMMAND agenda_test)

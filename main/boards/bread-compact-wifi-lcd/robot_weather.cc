@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <memory>
 
 #include "settings.h"
@@ -44,16 +45,35 @@ const char* Condition(int code) {
     return "气温";
 }
 
-std::string Parse(const std::string& body) {
-    Json root(cJSON_Parse(body.c_str()), cJSON_Delete);
-    auto* current = cJSON_GetObjectItemCaseSensitive(root.get(), "current");
-    auto* t = cJSON_GetObjectItemCaseSensitive(current, "temperature_2m");
-    auto* code = cJSON_GetObjectItemCaseSensitive(current, "weather_code");
+Sky ReadSky(const cJSON* data, int index = -1) {
+    auto field = [&](const char* key) {
+        auto* node = cJSON_GetObjectItemCaseSensitive(data, key);
+        return index < 0 ? node : cJSON_GetArrayItem(node, index);
+    };
+    auto* t = field("temperature_2m");
+    auto* code = field("weather_code");
+    auto* day = field("is_day");
     if (!Integer(code, 0, 99) || !cJSON_IsNumber(t) || !std::isfinite(t->valuedouble) ||
         t->valuedouble < -100 || t->valuedouble > 70)
         return {};
-    return std::string(Condition(code->valueint)) + "  " +
-           std::to_string(std::lround(t->valuedouble)) + "°C";
+    return {static_cast<int16_t>(std::lround(t->valuedouble)), static_cast<int16_t>(code->valueint),
+            !Integer(day, 0, 1) || day->valueint != 0};
+}
+
+std::string Parse(const std::string& body, Sky* now = nullptr,
+                  std::array<Sky, 13>* hours = nullptr) {
+    Json root(cJSON_Parse(body.c_str()), cJSON_Delete);
+    Sky current = ReadSky(cJSON_GetObjectItemCaseSensitive(root.get(), "current"));
+    if (current.code < 0)
+        return {};
+    if (now)
+        *now = current;
+    if (hours) {
+        auto* hourly = cJSON_GetObjectItemCaseSensitive(root.get(), "hourly");
+        for (size_t i = 0; i < hours->size(); ++i)
+            (*hours)[i] = ReadSky(hourly, i);
+    }
+    return std::string(Condition(current.code)) + "  " + std::to_string(current.temp) + "°C";
 }
 
 std::string Get(const char* url) {
@@ -67,7 +87,7 @@ std::string Get(const char* url) {
     config.event_handler = [](esp_http_client_event_t* event) -> esp_err_t {
         if (event->event_id == HTTP_EVENT_ON_DATA) {
             auto& text = *static_cast<std::string*>(event->user_data);
-            if (event->data_len < 0 || text.size() + event->data_len > 2048)
+            if (event->data_len < 0 || text.size() + event->data_len > 3072)
                 return ESP_ERR_INVALID_SIZE;
             text.append(static_cast<const char*>(event->data), event->data_len);
         }
@@ -82,13 +102,14 @@ std::string Get(const char* url) {
     return ok ? body : std::string{};
 }
 
-std::string Download(int location) {
-    char url[196];
+std::string Download(int location, Sky& now, std::array<Sky, 13>& hours) {
+    char url[224];
     std::snprintf(url, sizeof(url),
                   "https://api.open-meteo.com/v1/forecast?latitude=%.1f&longitude=%.1f"
-                  "&current=temperature_2m,weather_code",
+                  "&current=temperature_2m,weather_code,is_day"
+                  "&hourly=temperature_2m,weather_code,is_day&forecast_hours=13",
                   (location / 3601 - 900) / 10.0, (location % 3601 - 1800) / 10.0);
-    return Parse(Get(url));
+    return Parse(Get(url), &now, &hours);
 }
 
 bool ValidCity(const std::string& name) {
@@ -187,7 +208,7 @@ bool RobotWeather::Configure(const std::string& json, std::string& response) {
     return true;
 }
 
-std::string RobotWeather::Update(bool online, bool idle) {
+std::string RobotWeather::Update(bool online, bool idle, ClockFace* clock) {
     std::unique_lock lock(mutex_, std::try_to_lock);
     if (!lock || location_ == kDisabled)
         return {};
@@ -213,6 +234,15 @@ std::string RobotWeather::Update(bool online, bool idle) {
         if (xTaskCreate(task, "lcd_weather", 8192, this, 2, nullptr) != pdPASS) {
             busy_ = false;
             next_ = now + 5 * kMinute;
+        }
+    }
+    if (clock && !summary_.empty()) {
+        clock->now = current_;
+        const int shift = static_cast<int>(std::time(nullptr) / 3600 - base_hour_);
+        for (int i = 0; i < 5; ++i) {
+            int slot = shift + 2 * (i + 1);
+            if (slot >= 0 && slot < static_cast<int>(forecast_.size()))
+                clock->next[i] = forecast_[slot];
         }
     }
     return summary_.empty() ? std::string{} : city_ + "  " + summary_;
@@ -243,7 +273,11 @@ void RobotWeather::Fetch() {
         }
         lock.unlock();
     }
-    const auto result = !online || location < 0 ? std::string{} : Download(location);
+    Sky current;
+    std::array<Sky, 13> forecast{};
+    const auto hour = std::time(nullptr) / 3600;
+    const auto result =
+        !online || location < 0 ? std::string{} : Download(location, current, forecast);
     lock.lock();
     busy_ = false;
     if (revision != revision_)
@@ -251,6 +285,9 @@ void RobotWeather::Fetch() {
     const auto now = esp_timer_get_time();
     if (!result.empty()) {
         summary_ = result;
+        current_ = current;
+        forecast_ = forecast;
+        base_hour_ = hour;
         expires_ = now + 60 * kMinute;
     }
     next_ = now + (result.empty() ? 5 : 30) * kMinute;

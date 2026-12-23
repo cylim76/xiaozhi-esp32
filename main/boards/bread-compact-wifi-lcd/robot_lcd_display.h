@@ -39,6 +39,8 @@ private:
     void ApplyRotation(int degrees);
     int rotation_degrees_ = 0;
     void LayoutPanel();
+    void ApplyPanelColors(bool force = false);
+    uint32_t panel_background_ = UINT32_MAX;
     void SetNight(bool night);
     void SetSleep(bool sleep);
     void SetAutomatic(bool enabled);

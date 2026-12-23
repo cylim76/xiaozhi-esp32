@@ -1,15 +1,16 @@
-#include "wifi_board.h"
-#include "codecs/no_audio_codec.h"
-#include "system_reset.h"
 #include "application.h"
 #include "button.h"
+#include "codecs/no_audio_codec.h"
 #include "config.h"
+#include "led/single_led.h"
 #include "light_gateway_controller.h"
+#include "mcp_server.h"
+#include "robot_clock_service.h"
 #include "robot_lcd_display.h"
 #include "settings.h"
+#include "system_reset.h"
 #include "text_chat_server.h"
-#include "mcp_server.h"
-#include "led/single_led.h"
+#include "wifi_board.h"
 
 #include <driver/i2c_master.h>
 #include <driver/spi_common.h>
@@ -291,6 +292,7 @@ private:
 
     // 物联网初始化，添加对 AI 可见设备
     void InitializeTools() {
+        robot_clock::RegisterTools();
         McpServer::GetInstance().AddTool(
             "self.network.get_local_ip",
             "查询小智当前 Wi-Fi 局域网 IPv4，并在支持的屏幕显示本机网页二维码。"
@@ -310,7 +312,10 @@ private:
                 // Tool calls run on the application task. Defer the stop one turn so the MCP
                 // success response is sent before the audio channel is closed.
                 auto& app = Application::GetInstance();
-                app.Schedule([&app]() { app.StopCurrentPlayback(false); });
+                app.Schedule([&app]() {
+                    robot_clock::Stop();
+                    app.StopCurrentPlayback(false);
+                });
                 return true;
             });
         LightGatewayController::GetInstance().RegisterTools();

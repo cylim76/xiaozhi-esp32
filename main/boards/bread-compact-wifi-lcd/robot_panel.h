@@ -1,6 +1,7 @@
 #pragma once
 
 #include <lvgl.h>
+#include "robot_clock_face.h"
 
 #include <array>
 #include <string>
@@ -24,6 +25,8 @@ enum class PanelAction {
     Next,
     AutoNight,
     Brightness,
+    Later,
+    Done,
     Count
 };
 
@@ -40,6 +43,8 @@ struct PanelState {
     bool listening = false;
     bool speaking = false;
     bool idle = false;
+    int reminder_id = 0;
+    std::string reminder;
     int page = 0;
     int pages = 0;
     std::string ssid;
@@ -50,6 +55,15 @@ struct PanelState {
 class RobotPanel {
 public:
     using Handler = void (*)(PanelAction);
+    struct Palette {
+        uint32_t bg, text;
+    };
+    bool showing_clock() const { return state_.idle && text_.empty() && !hidden_; }
+    Palette palette() const {
+        if (state_.night)
+            return {0, 0x91f6a6};
+        return showing_clock() ? Palette{0x0b1626, 0xffffff} : Palette{0xf9faf4, 0x173c40};
+    }
     void Create(lv_obj_t* screen, const lv_font_t* icons, Handler handler);
     void Layout(int width, int height);
     void Sync(const PanelState& state);
@@ -59,14 +73,17 @@ public:
     void ShowPreview(bool visible);
     void HideSubtitles(bool hide);
     bool TurnPage(int delta);
-    void Standby(const std::string& hint, const std::string& date, const std::string& weather);
+    void Standby(const std::string& hint, const ClockFace& clock);
+    bool alert_visible() const { return alert_ && !lv_obj_has_flag(alert_, LV_OBJ_FLAG_HIDDEN); }
     void Tick();
     bool asleep() const { return state_.asleep; }
     bool network() const { return state_.network; }
     bool drawer_open() const { return drawer_open_; }
     bool ready() const { return face_ != nullptr; }
     int page() const { return pages() ? page_ + 1 : 0; }
-    int pages() const { return hidden_ ? 0 : static_cast<int>(starts_.size()); }
+    int pages() const {
+        return hidden_ ? 0 : (static_cast<int>(starts_.size()) + rows_ - 1) / rows_;
+    }
     void CloseDrawer();
     ~RobotPanel();
 
@@ -74,6 +91,7 @@ private:
     static void Event(lv_event_t* e);
     static void Animate(lv_timer_t* t);
     void DrawFace(lv_layer_t* layer);
+    void DrawClock(lv_layer_t* layer);
     void Paginate();
     void ShowPage();
     void Theme();
@@ -82,8 +100,10 @@ private:
     lv_obj_t* Button(lv_obj_t* parent, const char* symbol, PanelAction action);
     lv_obj_t* Get(PanelAction a) const { return buttons_[static_cast<size_t>(a)]; }
     std::array<lv_obj_t*, static_cast<size_t>(PanelAction::Count)> buttons_{};
-    lv_obj_t *face_ = nullptr, *subtitle_ = nullptr, *caption_ = nullptr, *meter_ = nullptr;
-    lv_obj_t *hint_ = nullptr, *info_line_ = nullptr;
+    lv_obj_t *face_ = nullptr, *subtitle_ = nullptr, *meter_ = nullptr;
+    std::array<lv_obj_t*, 3> captions_{};
+    int rows_ = 3;
+    lv_obj_t *hint_ = nullptr, *alert_ = nullptr, *alert_text_ = nullptr;
     lv_obj_t *gear_ = nullptr, *shade_ = nullptr, *drawer_ = nullptr, *close_ = nullptr;
     lv_obj_t *title_ = nullptr, *moon_ = nullptr, *moon_cut_ = nullptr;
     lv_obj_t *network_ = nullptr, *info_ = nullptr, *qr_ = nullptr;
@@ -100,7 +120,6 @@ private:
     std::vector<uint16_t> starts_;
     std::string text_;
     std::string emotion_;
-    std::string hint_text_, date_, weather_;
-    uint32_t info_time_ = 0;
-    bool show_weather_ = false;
+    std::string hint_text_;
+    ClockFace clock_;
 };

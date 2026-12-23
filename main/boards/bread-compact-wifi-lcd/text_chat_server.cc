@@ -9,6 +9,7 @@
 #include "board.h"
 #include "display/display.h"
 #include "light_gateway_controller.h"
+#include "robot_clock_service.h"
 #include "robot_lcd_display.h"
 #include "robot_weather.h"
 
@@ -106,6 +107,12 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     #weatherSettings .city-search{display:flex;align-items:center;gap:6px;margin:8px 0}
     #weatherSettings input{margin:0;min-width:0;flex:1}#weatherSettings select[hidden]{display:none}
     #weatherSettings p{line-height:1.6;margin:8px 0}#weatherSettings a{color:inherit}
+    #clockPanel{min-width:0;grid-template-columns:minmax(0,1fr);gap:10px}
+    #clockPanel [hidden]{display:none}#clockPanel input,#clockPanel label{min-width:0;box-sizing:border-box}
+    .clock-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+    .agenda-top{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #8295a53d;padding:6px 0}
+    #agendaList>div{border:1px solid #8295a54a;border-radius:12px;padding:12px;margin:0 0 8px;overflow-wrap:anywhere}
+    #agendaList .hint{margin:4px 0 8px}#agendaNote{color:#148570}
   </style>
 </head>
 <body><main class="app"><header><h1>AI机器人</h1><div class="header-tools"><span id="state" class="state">连接中</span><button id="stopAll" class="secondary icon-button stop-button" type="button" title="结束当前任务并恢复待命" aria-label="结束当前任务并恢复待命" disabled>⏹</button><button id="standbyToggle" class="secondary icon-button" type="button" title="进入待机" aria-label="进入待机" aria-pressed="false" disabled>🎙</button><button id="muteToggle" class="secondary icon-button" type="button" title="静音" aria-label="静音" aria-pressed="false" disabled>🔊</button><button id="mirrorOpen" class="secondary icon-button" type="button" title="虚拟触摸屏" aria-label="虚拟触摸屏" aria-haspopup="dialog" aria-controls="mirror"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><rect x="2" y="3" width="20" height="15" rx="3"/><path d="M8 21h8m-4-3v3M8 11a4 4 0 0 1 8 0m-4 0v3"/></svg></button><button id="gatewayToggle" aria-controls="gateway" aria-expanded="false" class="secondary icon-button" type="button" title="设置" aria-label="设置">⚙</button></div></header>
@@ -114,6 +121,7 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     <button id="volumeTab" class="secondary" type="button" role="tab" aria-controls="volumePanel" aria-selected="true">音量</button>
     <button id="wakeTab" class="secondary" type="button" role="tab" aria-controls="wakePanel" aria-selected="false" tabindex="-1">唤醒</button>
     <button id="displayTab" class="secondary" type="button" role="tab" aria-controls="displayPanel" aria-selected="false" tabindex="-1">显示</button>
+    <button id="clockTab" class="secondary" type="button" role="tab" aria-controls="clockPanel" aria-selected="false" tabindex="-1">报时与提醒</button>
     <button id="zigbeeTab" class="secondary" type="button" role="tab" aria-controls="zigbeePanel" aria-selected="false" tabindex="-1">Zigbee 网关</button>
   </div>
   <div id="volumePanel" class="gateway-grid" role="tabpanel" aria-labelledby="volumeTab"><div class="volume-row"><input id="volumeSlider" type="range" min="0" max="100" step="1" value="70" aria-label="扬声器音量" disabled><span id="volumeValue" class="volume-value">70%</span></div><div class="hint">0% 等同静音；调到大于 0% 会自动解除静音。</div>
@@ -253,6 +261,34 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     </div>
     <div id="wakeWordResult" class="gateway-result" role="status">正在读取唤醒词设置…</div>
   </div>
+  <div id="clockPanel" class="gateway-grid" role="tabpanel" aria-labelledby="clockTab" hidden>
+    <div class="agenda-top"><b>整点报时</b><span id="robotTime" class="hint"></span></div>
+    <label class="check"><input type="checkbox" id="chimeEnabled">开启整点报时</label>
+    <div class="clock-pair">
+      <label>开始整点<select id="chimeStart"></select></label>
+      <label>结束整点<select id="chimeEnd"></select></label>
+    </div>
+    <label>报时声音<select id="chimeStyle"><option value="voice">语音 · 现在时刻，十点整</option><option value="bird">布谷鸟 · 按 12 小时制计数</option></select></label>
+    <span class="hint" id="chimeRange"></span>
+    <button type="button" id="saveChime">保存报时设置</button>
+    <span class="hint">首尾整点都报，支持跨午夜。对话中跳过本次报时，喇叭静音时不发声。</span>
+    <div class="agenda-top"><b>定时提醒</b><button id="agendaReload" type="button" class="secondary">刷新列表</button></div>
+    <label>提醒内容<input type="text" maxlength="30" id="agendaText" placeholder="例如，起来活动一下"></label>
+    <div class="clock-pair">
+      <label>重复方式<select id="agendaRepeat">
+        <option value="once">仅一次</option><option value="daily">每天</option>
+        <option value="weekdays">周一至周五</option><option value="weekends">周六和周日</option>
+        <option value="delay">倒计时</option>
+      </select></label>
+      <label id="atField">时间<input id="agendaAt" type="time" value="09:00"></label>
+      <label id="delayField" hidden>多少分钟后<input id="agendaMinutes" type="number" min="1" max="10080" value="10"></label>
+    </div>
+    <label id="dateField">日期（留空取下次该时间）<input type="date" id="agendaDate"></label>
+    <div class="panel-actions"><button id="saveAgenda" type="button">添加提醒</button><button id="cancelAgenda" type="button" class="secondary" hidden>取消编辑</button></div>
+    <div id="agendaNote" class="hint" role="status"></div>
+    <div id="agendaList"></div>
+    <span class="hint">最多 8 条，保存在机器人上。到点播放提示音并显示内容。仅在可信局域网使用，同网用户可访问提醒。</span>
+  </div>
   <div id="zigbeePanel" class="gateway-grid" role="tabpanel" aria-labelledby="zigbeeTab" hidden><label>网关地址<input id="gatewayUrl" maxlength="96" value="http://192.168.1.195"></label><label>局域网 API 密钥<input id="gatewayToken" type="password" maxlength="64" autocomplete="new-password" placeholder="已配置时留空表示保留原密钥"></label><label>配置验证码（长按小智 BOOT 键，在屏幕上查看，60 秒内有效）<input id="gatewayCode" type="password" maxlength="8" autocomplete="off"></label><label class="check"><input id="gatewayClear" type="checkbox">清除已保存的密钥</label><div class="gateway-actions"><button id="gatewaySave" type="button">保存网关</button><button id="gatewayTest" class="secondary" type="button">测试/读取状态</button></div><div id="gatewayResult" class="gateway-result">正在读取配置…</div>
   </div>
 </section>
@@ -265,7 +301,7 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     <canvas id="mirrorCanvas" width="240" height="320" aria-label="机器人实时屏幕，轻点画面进行操作"></canvas>
     <div id="mirrorMask">正在连接机器人…</div><i id="mirrorTap"></i>
   </div>
-  <div class="mirror-foot"><span id="mirrorStatus" role="status">连接中</span><span id="mirrorTip">轻点操作 · 双击表情对话</span></div>
+  <div class="mirror-foot"><span id="mirrorStatus" role="status">连接中</span><span id="mirrorTip">轻点操作 · 双击时钟对话</span></div>
 </dialog>
 <script src="/wake-pinyin.js"></script>
 <script>
@@ -853,7 +889,7 @@ document.querySelector('#form').onsubmit=e=>{e.preventDefault();const text=input
         size.textContent=w+' × '+h;
         status.textContent=format===2?'已息屏':'实时画面';
         mask.textContent=format===2?'轻点屏幕唤醒机器人':'';
-        tip.textContent=format===2?'首次点击仅唤醒':'轻点操作 · 双击表情对话';
+        tip.textContent=format===2?'首次点击仅唤醒':'轻点操作 · 双击时钟对话';
     }
     async function update(id){
         if(id!==run||!dialog.open||document.hidden||request)return;
@@ -1017,6 +1053,110 @@ document.querySelector('#form').onsubmit=e=>{e.preventDefault();const text=input
     el('Auto').onclick=()=>{reset();settings('auto')};
     el('Clear').onclick=()=>{reset();settings('clear')};
 })();
+
+(()=>{
+    const el=id=>document.getElementById(id);
+    const list=el('agendaList'),note=el('agendaNote'),mode=el('agendaRepeat');
+    const start=el('chimeStart'),end=el('chimeEnd'),enabled=el('chimeEnabled');
+    const labels={daily:'每天',weekdays:'周一至周五',weekends:'周末'};
+    let editing=0,busy=false,timer,dirty=false,previous='',loaded=false;
+    for(const menu of [start,end])for(let h=0;h<24;h++)
+        menu.add(new Option(String(h).padStart(2,'0')+':00',String(h)));
+    function range(){
+        const a=+start.value,b=+end.value;
+        el('chimeRange').textContent=!enabled.checked?'关闭整点报时不影响定时提醒。':
+          a===b?'每天只报一次':(b<a?'跨午夜，':'')+'每天共报 '+((b-a+24)%24+1)+' 次';
+    }
+    for(const id of ['chimeStart','chimeEnd','chimeEnabled','chimeStyle'])
+        el(id).onchange=()=>{dirty=true;range()};
+    mode.onchange=()=>{
+        el('dateField').hidden=mode.value!=='once';
+        el('delayField').hidden=mode.value!=='delay';
+        el('atField').hidden=mode.value==='delay';
+    };
+    function reset(){
+        editing=0;el('agendaText').value=el('agendaDate').value='';
+        el('saveAgenda').textContent='添加提醒';el('cancelAgenda').hidden=true;
+    }
+    el('cancelAgenda').onclick=reset;
+    function render(items){
+        const key=JSON.stringify(items);
+        if(key===previous)return;
+        previous=key;list.replaceChildren();
+        if(!items.length){list.textContent='暂无提醒';return}
+        for(const item of items){
+            const row=document.createElement('div'),line=document.createElement('b'),info=document.createElement('div');
+            line.textContent=item.text;row.append(line,info);
+            info.className='hint';
+            const state=item.pending?'到时间了':!item.enabled?'已停用':item.resume?'稍后 '+item.resume:'已启用';
+            info.textContent=[labels[item.repeat]||item.date,item.at,state].join(' · ');
+            const group=document.createElement('div');group.className='panel-actions';row.append(group);
+            const act=(label,fn)=>{
+                const b=document.createElement('button');b.type='button';b.className='secondary';
+                b.textContent=label;b.onclick=fn;group.append(b);
+            };
+            const request=(action,extra={})=>send({action,id:item.id,...extra});
+            if(item.pending){
+                act('10 分钟后',()=>request('later'));act('完成',()=>request('done'));
+            }else{
+                act(item.enabled?'暂停':'启用',()=>request('toggle',{enabled:!item.enabled}));
+                act('编辑',()=>{
+                    editing=item.id;el('agendaText').value=item.text;
+                    mode.value=item.repeat;mode.onchange();el('agendaDate').value=item.date;
+                    el('agendaAt').value=item.at;el('saveAgenda').textContent='保存修改';
+                    el('cancelAgenda').hidden=false;el('agendaText').focus();
+                });
+            }
+            act('删除',()=>{if(confirm('删除这条提醒？'))request('delete')});
+            list.append(row);
+        }
+    }
+    async function send(data={action:'status'}){
+        if(busy)return;
+        busy=true;
+        try{
+            const r=await fetch('/api/reminders',{method:'POST',headers:{'X-Robot-Screen':'1','Content-Type':'application/json'},
+                body:JSON.stringify(data),cache:'no-store'});
+            if(!r.ok)throw Error();
+            const value=await r.json();
+            if(!value.ok){note.textContent=value.error||'保存失败';return}
+            loaded=true;el('robotTime').textContent=value.clock||'等待校时';
+            if(!dirty||data.action==='chime'){
+                enabled.checked=value.enabled;start.value=value.start;end.value=value.end;
+                el('chimeStyle').value=value.bird?'bird':'voice';dirty=false;range();
+            }
+            if(data.action==='add'||data.action==='edit'||data.id===editing)reset();
+            if(data.action!=='status')note.textContent=data.action==='chime'?'报时设置已保存':'提醒已更新';
+            render(value.items);
+        }catch{note.textContent='未取得机器人确认，请刷新列表核对。'}
+        finally{busy=false}
+    }
+    el('saveChime').onclick=()=>loaded?send({action:'chime',enabled:enabled.checked,
+        bird:el('chimeStyle').value==='bird',start:+start.value,end:+end.value}):send();
+    el('saveAgenda').onclick=()=>{
+        const text=el('agendaText').value.trim();
+        if(!text){note.textContent='请填写提醒内容';return}
+        const req={action:editing?'edit':'add',text};
+        if(editing)req.id=editing;
+        if(mode.value==='delay'){
+            req.minutes=+el('agendaMinutes').value;
+            if(!Number.isInteger(req.minutes)||req.minutes<1||req.minutes>10080){note.textContent='分钟数范围为 1 至 10080';return}
+        }else{
+            req.at=el('agendaAt').value;req.repeat=mode.value;
+            if(mode.value==='once')req.date=el('agendaDate').value;
+        }
+        send(req);
+    };
+    el('agendaReload').onclick=()=>send();
+    function active(){
+        clearInterval(timer);
+        if(document.hidden||gateway.hidden||el('clockPanel').hidden)return;
+        send();timer=setInterval(()=>send(),6000);
+    }
+    const observer=new MutationObserver(active);
+    for(const n of [gateway,el('clockPanel')])observer.observe(n,{attributes:true,attributeFilter:['hidden']});
+    document.addEventListener('visibilitychange',active);
+})();
 </script></body></html>)html";
 
 const char* TAG = "TextChatServer";
@@ -1081,6 +1221,24 @@ static bool SameOriginRequest(httpd_req_t* req) {
         return false;
     }
     return true;
+}
+
+static esp_err_t AgendaHandler(httpd_req_t* req) {
+    if (!SameOriginRequest(req))
+        return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Same origin required");
+    if (!req->content_len || req->content_len > 512)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid agenda request");
+    std::string body(req->content_len, '\0');
+    for (size_t received = 0; received < body.size();) {
+        int n = httpd_req_recv(req, body.data() + received, body.size() - received);
+        if (n <= 0)
+            return ESP_FAIL;
+        received += n;
+    }
+    const auto result = robot_clock::Command(body);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, result.c_str(), result.size());
 }
 
 static esp_err_t WeatherHandler(httpd_req_t* req) {
@@ -1557,8 +1715,9 @@ bool TextChatServer::Start(uint16_t port) {
     config.server_port = port;
     config.ctrl_port = 32771;
     config.max_open_sockets = kMaxSocketCount;
-    config.stack_size = 6144;
-    config.max_uri_handlers = 11;
+    config.stack_size = 8192;
+    // Nine common routes, three bilingual wake routes and one optional browser test.
+    config.max_uri_handlers = 13;
 
     if (httpd_start(&server, &config) != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start text chat server");
@@ -1569,6 +1728,12 @@ bool TextChatServer::Start(uint16_t port) {
         .uri = "/",
         .method = HTTP_GET,
         .handler = IndexHandler,
+        .user_ctx = nullptr,
+    };
+    const httpd_uri_t agenda_uri = {
+        .uri = "/api/reminders",
+        .method = HTTP_POST,
+        .handler = AgendaHandler,
         .user_ctx = nullptr,
     };
     const httpd_uri_t weather_uri = {
@@ -1615,6 +1780,7 @@ bool TextChatServer::Start(uint16_t port) {
         .user_ctx = nullptr,
     };
     if (httpd_register_uri_handler(server, &index_uri) != ESP_OK ||
+        httpd_register_uri_handler(server, &agenda_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &weather_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &screen_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &pinyin_uri) != ESP_OK ||
@@ -1830,6 +1996,7 @@ void TextChatServer::HandleStopButton() { StopCurrentAndReturnToIdle(true); }
 #endif
 
 void TextChatServer::StopCurrentAndReturnToIdle(bool restore_mic) {
+    robot_clock::Stop();
     if (stop_in_progress_.exchange(true)) {
         PublishStopState();
         return;

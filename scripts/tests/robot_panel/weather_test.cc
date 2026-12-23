@@ -132,6 +132,17 @@ int main() {
     assert(w.Configure(R"({"action":"clear"})", out));
     Run();
     assert(urls.size() == 5);
+    assert(urls[1].find("hourly=temperature_2m,weather_code,is_day") != std::string::npos);
+    assert(urls[1].find("forecast_hours=13") != std::string::npos);
+    Sky current;
+    std::array<Sky, 13> hours{};
+    const auto payload = R"({"current":{"temperature_2m":10.9,"weather_code":1,"is_day":0},
+            "hourly":{"temperature_2m":[1,null,-4.7],"weather_code":[61,0,71],"is_day":[0,0,1]}})";
+    assert(!Parse(payload, &current, &hours).empty());
+    assert(current.temp == 11 && current.code == 1 && !current.day);
+    assert(hours[0].code == 61 && !hours[0].day && hours[1].code == -1);
+    assert(hours[2].code == 71 && hours[2].temp == -5 && hours[2].day);
+    assert(hours[3].code == -1 && hours[12].code == -1);
     assert(Parse("invalid").empty());
     assert(Parse(R"({"current":{"temperature_2m":null,"weather_code":1}})").empty());
 }
