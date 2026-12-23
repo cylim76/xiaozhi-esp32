@@ -76,6 +76,12 @@ void RobotPanel::Create(lv_obj_t* screen, const lv_font_t* icons, Handler handle
     lv_obj_set_style_text_line_space(caption_, 1, 0);
     lv_label_set_long_mode(caption_, LV_LABEL_LONG_WRAP);
     meter_ = Box(subtitle_);
+    hint_ = Label(subtitle_, "");
+    info_line_ = Label(subtitle_, "");
+    for (auto* label : {hint_, info_line_}) {
+        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    }
     gear_ = Button(screen, MATERIAL_SYMBOLS_SETTINGS, A::Count);
     shade_ = Button(screen, nullptr, A::Count);
     Fill(shade_, 0, LV_OPA_50);
@@ -239,7 +245,13 @@ void RobotPanel::Sync(const PanelState& state) {
                           state.muted_mic ? MATERIAL_SYMBOLS_MIC_OFF : MATERIAL_SYMBOLS_MIC);
     if (state.listening != old.listening || state.speaking != old.speaking)
         lv_obj_invalidate(face_);
+    const bool idle_changed = state.idle != old.idle;
     state_ = state;
+    if (idle_changed) {
+        info_time_ = lv_tick_get();
+        show_weather_ = false;
+        ShowPage();
+    }
     if (repaint)
         Theme();
 }
@@ -431,7 +443,52 @@ void RobotPanel::Paginate() {
     ShowPage();
 }
 
+void RobotPanel::Standby(const std::string& hint, const std::string& date,
+                         const std::string& weather) {
+    if (hint == hint_text_ && date == date_ && weather == weather_)
+        return;
+    hint_text_ = hint;
+    date_ = date;
+    weather_ = weather;
+    if (weather_.empty())
+        show_weather_ = false;
+    if (state_.idle && text_.empty())
+        ShowPage();
+}
+
 void RobotPanel::ShowPage() {
+    // The idle display never enters the chat history or replaces an alert or a subtitle.
+    const bool standby = state_.idle && text_.empty() && !hidden_;
+    Visible(caption_, !standby);
+    Visible(meter_, !standby && pages() > 1);
+    Visible(hint_, standby && !hint_text_.empty());
+    Visible(info_line_, standby && !date_.empty());
+    if (standby) {
+        const int line = lv_font_get_line_height(font_) + 5;
+        const int info_rows = date_.empty() ? 0 : 1;
+        const int available = width_ - 2 * kPadding;
+        lv_text_attributes_t attrs{};
+        attrs.max_width = available;
+        const auto* text = hint_text_.c_str();
+        const auto first = lv_text_get_next_line(text, LV_TEXT_LEN_MAX, font_, nullptr, &attrs);
+        const bool wrap =
+            first && first < hint_text_.size() &&
+            first + lv_text_get_next_line(text + first, LV_TEXT_LEN_MAX, font_, nullptr, &attrs) >=
+                hint_text_.size();
+        const int rows = hint_text_.empty() ? 0 : (wrap ? 2 : 1);
+        const int h = (rows + info_rows) * line + 10;
+        Place(face_, 0, kHeader, width_, height_ - kHeader - h);
+        Visible(subtitle_, rows || info_rows);
+        Place(subtitle_, 0, height_ - h, width_, h);
+        lv_obj_set_width(hint_, available);
+        lv_label_set_long_mode(hint_, wrap ? LV_LABEL_LONG_WRAP : LV_LABEL_LONG_SCROLL_CIRCULAR);
+        lv_label_set_text(hint_, hint_text_.c_str());
+        lv_obj_align(hint_, LV_ALIGN_TOP_MID, 0, 0);
+        lv_obj_set_width(info_line_, available);
+        lv_label_set_text(info_line_, (show_weather_ ? weather_ : date_).c_str());
+        lv_obj_align(info_line_, LV_ALIGN_TOP_MID, 0, rows * line);
+        return;
+    }
     const int lines =
         lv_font_get_line_height(lv_obj_get_style_text_font(caption_, LV_PART_MAIN)) * 3 + 2;
     const int h = pages() ? lines + 14 : 0;
@@ -463,6 +520,13 @@ bool RobotPanel::TurnPage(int delta) {
 }
 
 void RobotPanel::Tick() {
+    if (state_.idle && text_.empty() && !hidden_ && !state_.asleep && !drawer_open_ &&
+        !state_.network && !date_.empty() && !weather_.empty() &&
+        lv_tick_elaps(info_time_) >= 8000) {
+        show_weather_ = !show_weather_;
+        info_time_ = lv_tick_get();
+        lv_label_set_text(info_line_, (show_weather_ ? weather_ : date_).c_str());
+    }
     if (!state_.asleep && !drawer_open_ && !state_.network && page() < pages() &&
         lv_tick_elaps(page_time_) >= 4500)
         TurnPage(1);

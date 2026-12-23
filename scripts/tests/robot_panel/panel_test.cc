@@ -1,6 +1,10 @@
 // Native LVGL test. See docs/TESTING.md for the build commands.
 #include "robot_cst836u.h"
+#include "robot_mirror.h"
 #include "robot_panel.h"
+#include "robot_schedule.h"
+
+#include <cstring>
 
 #ifdef NDEBUG
 #undef NDEBUG
@@ -22,8 +26,64 @@ lv_point_t native;
 bool pressed;
 int width, height;
 lv_indev_t* input;
+RobotMirror* web = nullptr;
+uint16_t hardware[RobotMirror::kPixels]{};
+bool private_screen = false;
+uint32_t last_layout = 0;
+
+uint32_t Frame() {
+    using Result = RobotMirror::Result;
+    RobotMirror::Packet packet;
+    if (web->Poll(0, packet) == Result::Pending) {
+        lv_refr_now(nullptr);
+        assert(web->Poll(0, packet) == Result::Frame);
+    }
+    assert(packet.data);
+    auto* h = static_cast<RobotMirror::Header*>(packet.data.get());
+    assert(h->width == width && h->height == height);
+    assert(h->sequence && h->layout);
+    auto layout = h->layout;
+    assert(web->Poll(h->sequence, packet) == Result::Unchanged);
+    if (h->format == 2) {
+        assert(packet.size == sizeof(*h));
+    } else {
+        assert(packet.size == sizeof(*h) + sizeof(hardware));
+        assert(!std::memcmp(h + 1, hardware, sizeof(hardware)));
+        packet.Compress();
+        h = static_cast<RobotMirror::Header*>(packet.data.get());
+        if (h->format == 1) {
+            const auto* runs = reinterpret_cast<const uint16_t*>(h + 1);
+            size_t pos = 0;
+            for (size_t n = 0; n < (packet.size - sizeof(*h)) / 4; ++n) {
+                const auto count = *runs++;
+                const auto color = *runs++;
+                for (int i = 0; i < count; ++i) {
+                    assert(pos < RobotMirror::kPixels && hardware[pos] == color);
+                    ++pos;
+                }
+            }
+            assert(pos == RobotMirror::kPixels);
+        }
+    }
+    return layout;
+}
 
 void Tap(int x, int y) {
+    if (web) {
+        using Result = RobotMirror::Result;
+        last = A::Count;
+        lv_obj_update_layout(lv_screen_active());
+        lv_refr_now(nullptr);
+        last_layout = Frame();
+        assert(web->Tap(last_layout, width, 0) == Result::Stale);
+        assert(web->Tap(last_layout, 0, height) == Result::Stale);
+        assert(web->Tap(last_layout + 1, x, y) == Result::Stale);
+        assert(web->Tap(last_layout, x, y) == Result::Unchanged);
+        assert(web->Tap(last_layout, x, y) == Result::Stale);
+        lv_tick_inc(40);
+        lv_timer_handler();
+        return;
+    }
     // Invert the native -> display mapping. Feed physical (portrait) coordinates.
     switch (lv_display_get_rotation(nullptr)) {
         case LV_DISPLAY_ROTATION_0:
@@ -58,6 +118,14 @@ void Advance(int ms) {
 void Capture(const char* name, int angle) {
     if (!getenv("PANEL_SNAPSHOTS"))
         return;
+    if (web) {
+        Frame();
+        RobotMirror::Packet packet;
+        assert(web->Poll(0, packet) == RobotMirror::Result::Frame);
+        packet.Compress();
+        std::ofstream file(std::string(name) + std::to_string(angle) + ".screen", std::ios::binary);
+        file.write(static_cast<const char*>(packet.data.get()), packet.size);
+    }
     auto* image = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_RGB888);
     assert(image);
     std::ofstream file(std::string(name) + std::to_string(angle) + ".ppm", std::ios::binary);
@@ -72,9 +140,50 @@ void Capture(const char* name, int angle) {
     }
     lv_draw_buf_destroy(image);
 }
+
+void CheckSchedule() {
+    using namespace robot_schedule;
+    auto at = [](int day, int hour, int minute) {
+        std::tm local{};
+        local.tm_year = 126;
+        local.tm_mon = 11;
+        local.tm_mday = day;
+        local.tm_hour = hour;
+        local.tm_min = minute;
+        local.tm_isdst = -1;
+        return local;
+    };
+    auto resolve = [](std::tm local, bool night, int32_t& until) {
+        const auto seconds = std::mktime(&local);
+        return Resolve(local, seconds, night, until);
+    };
+    int32_t hold = NextChange(at(31, 20, 0), true);
+    const int32_t persisted = hold;
+    assert(resolve(at(31, 20, 1), true, hold));
+    assert(resolve(at(31, 22, 0), true, hold));
+    hold = persisted;
+    assert(resolve(at(32, 6, 59), true, hold));
+    assert(!resolve(at(32, 7, 0), true, hold));
+    assert(!hold);
+    assert(resolve(at(32, 22, 0), false, hold));
+
+    hold = NextChange(at(23, 0, 0), false);
+    assert(!resolve(at(23, 0, 1), false, hold));
+    assert(!resolve(at(23, 7, 0), false, hold));
+    assert(!resolve(at(23, 21, 59), false, hold));
+    assert(resolve(at(23, 22, 0), false, hold));
+    assert(!hold);
+    hold = NextChange({}, false);
+    assert(hold == kAwaitClock);
+    assert(!resolve(at(23, 23, 0), false, hold));
+    assert(!resolve(at(24, 21, 59), false, hold));
+    assert(resolve(at(24, 22, 0), false, hold));
+    assert(!hold);
+}
 }  // namespace
 
-int main() {
+int main(int argc, char**) {
+    CheckSchedule();
     lv_point_t point{};
     assert(cst836u::Decode({1, 0x80, 239, 0x11, 63}, point));
     assert(point.x == 239 && point.y == 319);
@@ -85,11 +194,18 @@ int main() {
     assert(!cst836u::Decode({2, 0, 1, 0, 1}, point));
     lv_init();
     auto* display = lv_display_create(240, 320);
-    static uint8_t buffer[320 * 20 * 2];
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    static uint8_t buffer[240 * 20 * 2];
     lv_display_set_buffers(display, buffer, nullptr, sizeof(buffer),
                            LV_DISPLAY_RENDER_MODE_PARTIAL);
-    lv_display_set_flush_cb(
-        display, [](lv_display_t* d, const lv_area_t*, uint8_t*) { lv_display_flush_ready(d); });
+    lv_display_set_flush_cb(display, [](lv_display_t* d, const lv_area_t* a, uint8_t* src) {
+        const int w = lv_display_get_horizontal_resolution(d);
+        for (int y = a->y1; y <= a->y2; ++y) {
+            std::memcpy(hardware + y * w + a->x1, src, lv_area_get_width(a) * 2);
+            src += lv_display_get_buf_active(d)->header.stride;
+        }
+        lv_display_flush_ready(d);
+    });
     input = lv_indev_create();
     lv_indev_set_type(input, LV_INDEV_TYPE_POINTER);
     lv_indev_set_display(input, display);
@@ -108,8 +224,28 @@ int main() {
         RobotPanel panel;
         panel.Create(lv_screen_active(), &font_material_symbols_30_4,
                      [](A action) { last = action; });
+        RobotMirror mirror;
+        if (argc > 1) {
+            web = &mirror;
+            web->Attach(
+                display,
+                [](void* context) {
+                    auto& p = *static_cast<RobotPanel*>(context);
+                    using View = RobotMirror::View;
+                    if (private_screen)
+                        return View::Private;
+                    if (p.asleep())
+                        return View::Sleep;
+                    if (p.network())
+                        return View::Network;
+                    return p.drawer_open() ? View::Drawer : View::Main;
+                },
+                &panel);
+        }
         for (int i = 0; i < 4; ++i) {
             lv_display_set_rotation(display, static_cast<lv_display_rotation_t>(i));
+            if (web)
+                assert(web->Tap(last_layout, 1, 1) == RobotMirror::Result::Stale);
             width = lv_display_get_horizontal_resolution(display);
             height = lv_display_get_vertical_resolution(display);
             panel.Layout(width, height);
@@ -122,6 +258,16 @@ int main() {
             assert(panel.pages() == 3 && panel.page() == 1);
             Advance(200);
             Capture("face", i);
+            if (web) {
+                const auto layout = Frame();
+                private_screen = true;
+                RobotMirror::Packet packet;
+                assert(web->Tap(layout, 1, 1) == RobotMirror::Result::Stale);
+                assert(web->Poll(0, packet) == RobotMirror::Result::Blocked);
+                assert(!packet.data);
+                private_screen = false;
+                assert(Frame() != layout);
+            }
             Tap(width - 16, height - 40);
             assert(last == A::Next);
             assert(panel.TurnPage(1));
@@ -130,6 +276,8 @@ int main() {
             assert(panel.TurnPage(-1));
             assert(!panel.TurnPage(-1));
             Advance(4600);
+            if (web)
+                assert(web->Tap(last_layout, 1, 1) == RobotMirror::Result::Stale);
             panel.Tick();
             assert(panel.page() == 2);
             panel.HideSubtitles(true);
@@ -198,6 +346,35 @@ int main() {
             Tap(width / 2, height / 2);
             Tap(width / 2, height / 2);
             assert(last == A::Talk);
+            panel.Standby("Say Hello", "Dec 23", "Cloudy 12 C");
+            Advance(500);
+            assert(!panel.pages());
+            auto label = [](const char* text) {
+                auto* root = lv_screen_active();
+                for (unsigned i = 0; i < lv_obj_get_child_count(root); ++i) {
+                    auto* parent = lv_obj_get_child(root, i);
+                    for (unsigned j = 0; j < lv_obj_get_child_count(parent); ++j) {
+                        auto* obj = lv_obj_get_child(parent, j);
+                        if (lv_obj_check_type(obj, &lv_label_class) && lv_obj_is_visible(obj) &&
+                            std::strcmp(lv_label_get_text(obj), text) == 0)
+                            return true;
+                    }
+                }
+                return false;
+            };
+            assert(label("Say Hello") && label("Dec 23"));
+            Advance(8100);
+            panel.Tick();
+            Advance(100);
+            assert(label("Say Hello") && label("Cloudy 12 C"));
+            panel.Message("Warning");
+            Advance(100);
+            assert(label("Warning") && !label("Say Hello"));
+            panel.Message("");
+            panel.Standby("New word", "Dec 23", "");
+            Advance(100);
+            assert(label("New word") && label("Dec 23"));
+            panel.Standby("", "", "");
             state.muted_mic = true;
             panel.Sync(state);
             Advance(1000);

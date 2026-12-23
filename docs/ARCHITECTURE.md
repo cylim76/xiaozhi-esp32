@@ -12,6 +12,9 @@ flowchart LR
 - `main/application.*` 维护状态机、激活和协议生命周期；`main/audio/` 负责采集、播放、唤醒；`main/protocols/` 维护网络传输；`main/display/` 维护屏幕能力。板型选择由 `scripts/build.py`、Kconfig、CMake 和板级配置共同决定。
 - `main/boards/bread-compact-wifi-lcd/` 拥有网页、板级 GPIO、网关客户端及板型唤醒入口；`main/boards/common/wifi_board.cc` 协调热点和 STA，Wi‑Fi 底层使用 `78/esp-wifi-connect`。
 - [RobotLcdDisplay](../main/boards/bread-compact-wifi-lcd/robot_lcd_display.cc) 在板级复用状态栏、配网层和旋转，使用 [RobotPanel](../main/boards/bread-compact-wifi-lcd/robot_panel.cc) 绘制经典界面。可选 [CST836U 输入](../main/boards/bread-compact-wifi-lcd/robot_touch.cc) 在 LVGL 任务读 I²C 原始竖屏坐标，由 LVGL 统一旋转。中断只唤醒任务。
+- [RobotMirror](../main/boards/bread-compact-wifi-lcd/robot_mirror.cc) 在 LV_EVENT_FLUSH_START 阶段、SPI 字节交换前复制 RGB565 可见区域。仅首个请求到来时申请 150 KiB PSRAM，连续约 3 秒无请求释放。发送副本与压缩缓存按帧临时申请。压缩和 HTTP 写入在 LVGL 锁外执行。点击由虚拟指针在 LVGL 任务中成对按下和释放，面板动作仍经应用主循环。
+- 网页同源 POST /api/screen 和 /api/weather 均要求 X-Robot-Screen 请求头值为 1。前者请求体为小端 uint32 序列，拉取发一个帧序号，点击发送布局号和逻辑坐标 x、y。帧头 16 字节依次为 XZ、版本 1、格式、16 位宽高、32 位帧号及布局号。格式 0 为 RGB565，1 为 16 位计数和像素值组成的游程，2 为息屏。未变化或已接收点击返回 204，重绘中返回 202，布局过期返回 409。无跨域授权，无用户身份认证。
+- [RobotWeather](../main/boards/bread-compact-wifi-lcd/robot_weather.cc) 独立低优先级任务使用证书包校验 HTTPS，网络请求时不持互斥锁。天气配置 JSON 的 action 可为 status、set、auto、clear。set 要求 open_meteo 为真、city、整数 lat10 及 lon10。robot_weather/grid 的 -2 对应自动，-1 对应关闭，其余是固定位置网格。自动位置仅在内存保留。配置变更使旧请求失效。
 - 触控和局域网 WebSocket 操作调度到应用主循环。已有音量、静音和停止消息继续使用，新增 `panel_control` 校验动作及参数。`display_state` 返回旋转和快捷设置，`panel_state` 广播变化，避免覆盖用户尚未提交的角度。IP 变化时才重新生成网页二维码。语音云协议和网关接口保持原样。
 - LCD 板在 `InitializeTools()` 注册无参数的 `self.network.get_local_ip`。MCP 在主循环查询 Wi-Fi 站点地址，通过 `HandleControl(PanelAction::Network, 1)` 打开网络页并同步网页。若刷新后地址变化则提示重试。通用设备状态和用户专用系统信息的可见范围不变。
 - `deploy_mcp_service/` 是服务部署和验证代码，产生的环境配置与凭据由部署端保存。韩语自定义词所用模型服务通过 HTTPS 配对；本地默认唤醒与服务验证边界见 [韩语测试说明](korean-wake-test.md)。

@@ -89,11 +89,7 @@ void McpServer::AddCommonTools() {
                     auto theme_name = properties["theme"].value<std::string>();
                     auto& theme_manager = LvglThemeManager::GetInstance();
                     auto theme = theme_manager.GetTheme(theme_name);
-                    if (theme != nullptr) {
-                        display->SetTheme(theme);
-                        return true;
-                    }
-                    return false;
+                    return theme && display->SetUserTheme(theme);
                 });
     }
 
