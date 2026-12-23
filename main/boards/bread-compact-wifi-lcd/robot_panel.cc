@@ -71,17 +71,23 @@ void RobotPanel::Create(lv_obj_t* screen, const lv_font_t* icons, Handler handle
     subtitle_ = Box(screen);
     lv_obj_add_flag(subtitle_, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(subtitle_, Event, LV_EVENT_CLICKED, this);
-    caption_ = Label(subtitle_, "");
-    lv_obj_set_style_text_align(caption_, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_line_space(caption_, 1, 0);
-    lv_label_set_long_mode(caption_, LV_LABEL_LONG_WRAP);
+    for (auto& line : captions_) {
+        line = Label(subtitle_, "");
+        lv_obj_set_style_text_align(line, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(line, LV_LABEL_LONG_CLIP);
+    }
     meter_ = Box(subtitle_);
     hint_ = Label(subtitle_, "");
-    info_line_ = Label(subtitle_, "");
-    for (auto* label : {hint_, info_line_}) {
-        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-        lv_label_set_long_mode(label, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    }
+    lv_obj_set_style_text_align(hint_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(hint_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    alert_ = Box(screen);
+    lv_obj_add_flag(alert_, LV_OBJ_FLAG_CLICKABLE);
+    alert_text_ = Label(alert_, "");
+    lv_obj_set_style_text_align(alert_text_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(alert_text_, LV_LABEL_LONG_WRAP);
+    Label(Button(alert_, nullptr, A::Later), "10 min");
+    Label(Button(alert_, nullptr, A::Done), "OK");
+    Visible(alert_, false);
     gear_ = Button(screen, MATERIAL_SYMBOLS_SETTINGS, A::Count);
     shade_ = Button(screen, nullptr, A::Count);
     Fill(shade_, 0, LV_OPA_50);
@@ -138,7 +144,7 @@ void RobotPanel::Create(lv_obj_t* screen, const lv_font_t* icons, Handler handle
 }
 
 void RobotPanel::Layout(int width, int height) {
-    const auto* font = lv_obj_get_style_text_font(caption_, LV_PART_MAIN);
+    const auto* font = lv_obj_get_style_text_font(captions_[0], LV_PART_MAIN);
     // Changing only the palette must preserve the drawer and the current page.
     if (width == width_ && height == height_ && font == font_)
         return;
@@ -151,6 +157,13 @@ void RobotPanel::Layout(int width, int height) {
     drawer_width_ = std::min(width, 248);
     int w = drawer_width_;
     Place(gear_, width - 44, 0, 44, kHeader);
+    Place(alert_, 0, kHeader, width, height - kHeader);
+    lv_obj_set_width(alert_text_, width - 20);
+    lv_obj_align(alert_text_, LV_ALIGN_CENTER, 0, -29);
+    Place(Get(A::Later), 8, height - kHeader - 55, width / 2 - 12, 46);
+    Place(Get(A::Done), width / 2 + 4, height - kHeader - 55, width / 2 - 12, 46);
+    lv_label_set_text(lv_obj_get_child(Get(A::Later), 0), chinese_labels_ ? "稍后10分" : "10 min");
+    lv_label_set_text(lv_obj_get_child(Get(A::Done), 0), chinese_labels_ ? "完成" : "OK");
     CloseDrawer();
     Place(drawer_, width - w, 0, w, height);
     Place(Get(A::Network), w - 132, 0, 44, 44);
@@ -181,6 +194,10 @@ void RobotPanel::Theme() {
     const auto key = dark ? 0x0c2519 : 0xe5eeea;
     const auto selected = dark ? 0x195733 : 0xbaddd1;
     Fill(drawer_, dark ? 0x031109 : 0xf9faf4);
+    Fill(alert_, dark ? 0 : 0xf9faf4);
+    lv_obj_set_style_text_color(alert_, lv_color_hex(dark ? 0x91f6a6 : 0x173c40), 0);
+    Fill(Get(A::Later), key);
+    Fill(Get(A::Done), selected);
     lv_obj_set_style_text_color(drawer_, lv_color_hex(dark ? 0x91f6a6 : 0x173c40), 0);
     for (auto a : {A::VolumeDown, A::VolumeUp, A::Dim, A::Brighten})
         Fill(Get(a), key);
@@ -246,12 +263,14 @@ void RobotPanel::Sync(const PanelState& state) {
     if (state.listening != old.listening || state.speaking != old.speaking)
         lv_obj_invalidate(face_);
     const bool idle_changed = state.idle != old.idle;
+    if (state.reminder_id != old.reminder_id || state.reminder != old.reminder)
+        lv_label_set_text(alert_text_,
+                          ((chinese_labels_ ? "提醒\n" : "Reminder\n") + state.reminder).c_str());
     state_ = state;
-    if (idle_changed) {
-        info_time_ = lv_tick_get();
-        show_weather_ = false;
+    Visible(alert_, state_.idle && state_.reminder_id && text_.empty() && !state_.asleep &&
+                        !state_.network);
+    if (idle_changed)
         ShowPage();
-    }
     if (repaint)
         Theme();
 }
@@ -328,7 +347,7 @@ void RobotPanel::Animate(lv_timer_t* t) {
     auto& p = *static_cast<RobotPanel*>(lv_timer_get_user_data(t));
     if (p.drawer_open_ && lv_tick_elaps(p.active_time_) >= 10000)
         p.ToggleDrawer(false);
-    if (p.drawer_open_ || p.state_.asleep || p.state_.network)
+    if (p.drawer_open_ || p.state_.asleep || p.state_.network || (p.state_.idle && p.text_.empty()))
         return;
     const bool blink = !p.state_.speaking && lv_tick_get() % 4800 < 150;
     if (p.state_.speaking || p.blink_ != blink) {
@@ -339,6 +358,10 @@ void RobotPanel::Animate(lv_timer_t* t) {
 }
 
 void RobotPanel::DrawFace(lv_layer_t* layer) {
+    if (showing_clock()) {
+        DrawClock(layer);
+        return;
+    }
     lv_area_t area;
     lv_obj_get_coords(face_, &area);
     const int cx = (area.x1 + area.x2) / 2, cy = (area.y1 + area.y2) / 2;
@@ -421,88 +444,81 @@ void RobotPanel::HideSubtitles(bool hide) {
 
 void RobotPanel::Paginate() {
     starts_.clear();
-    const auto* font = lv_obj_get_style_text_font(caption_, LV_PART_MAIN);
-    // Use exactly the same UTF-8 and word-break rules as the LVGL 9.5 label.
+    // Break once with LVGL's UTF-8 rules. Each visual line gets its own non-wrapping label.
+    const int line = lv_font_get_line_height(font_) + 4;
+    rows_ = std::clamp((height_ - kHeader - 68) / line, 1, 3);
     lv_text_attributes_t attrs{};
-    attrs.max_width = width_ - 2 * kPadding;
-    attrs.letter_space = lv_obj_get_style_text_letter_space(caption_, LV_PART_MAIN);
-    lv_obj_set_width(caption_, attrs.max_width);
+    attrs.max_width = width_ - 2 * kPadding - 4;
+    attrs.letter_space = lv_obj_get_style_text_letter_space(captions_[0], LV_PART_MAIN);
     for (size_t off = 0; off < text_.size();) {
-        starts_.push_back(off);
-        for (int line = 0; line < 3 && off < text_.size(); ++line) {
-            const auto n =
-                lv_text_get_next_line(text_.c_str() + off, LV_TEXT_LEN_MAX, font, nullptr, &attrs);
-            if (!n) {
-                off = text_.size();
-                break;
-            }
-            off += n;
-        }
+        const auto n =
+            lv_text_get_next_line(text_.c_str() + off, LV_TEXT_LEN_MAX, font_, nullptr, &attrs);
+        if (!n)
+            break;
+        starts_.push_back(static_cast<uint16_t>(off));
+        off += n;
     }
     page_ = 0;
     ShowPage();
 }
 
-void RobotPanel::Standby(const std::string& hint, const std::string& date,
-                         const std::string& weather) {
-    if (hint == hint_text_ && date == date_ && weather == weather_)
-        return;
-    hint_text_ = hint;
-    date_ = date;
-    weather_ = weather;
-    if (weather_.empty())
-        show_weather_ = false;
-    if (state_.idle && text_.empty())
-        ShowPage();
+void RobotPanel::Standby(const std::string& hint, const ClockFace& clock) {
+    if (clock_ != clock) {
+        clock_ = clock;
+        if (state_.idle && text_.empty())
+            lv_obj_invalidate(face_);
+    }
+    if (hint_text_ != hint) {
+        hint_text_ = hint;
+        if (state_.idle && text_.empty())
+            ShowPage();
+    }
 }
 
 void RobotPanel::ShowPage() {
-    // The idle display never enters the chat history or replaces an alert or a subtitle.
-    const bool standby = state_.idle && text_.empty() && !hidden_;
-    Visible(caption_, !standby);
+    const bool standby = showing_clock();
+    for (auto* label : captions_)
+        Visible(label, false);
     Visible(meter_, !standby && pages() > 1);
     Visible(hint_, standby && !hint_text_.empty());
-    Visible(info_line_, standby && !date_.empty());
+    Visible(alert_, state_.idle && state_.reminder_id && text_.empty() && !state_.asleep &&
+                        !state_.network);
+    lv_obj_invalidate(face_);
     if (standby) {
-        const int line = lv_font_get_line_height(font_) + 5;
-        const int info_rows = date_.empty() ? 0 : 1;
-        const int available = width_ - 2 * kPadding;
-        lv_text_attributes_t attrs{};
-        attrs.max_width = available;
-        const auto* text = hint_text_.c_str();
-        const auto first = lv_text_get_next_line(text, LV_TEXT_LEN_MAX, font_, nullptr, &attrs);
-        const bool wrap =
-            first && first < hint_text_.size() &&
-            first + lv_text_get_next_line(text + first, LV_TEXT_LEN_MAX, font_, nullptr, &attrs) >=
-                hint_text_.size();
-        const int rows = hint_text_.empty() ? 0 : (wrap ? 2 : 1);
-        const int h = (rows + info_rows) * line + 10;
+        const int h = std::clamp<int>(lv_font_get_line_height(font_) + 8, 32, 40);
         Place(face_, 0, kHeader, width_, height_ - kHeader - h);
-        Visible(subtitle_, rows || info_rows);
+        Visible(subtitle_, !hint_text_.empty());
         Place(subtitle_, 0, height_ - h, width_, h);
-        lv_obj_set_width(hint_, available);
-        lv_label_set_long_mode(hint_, wrap ? LV_LABEL_LONG_WRAP : LV_LABEL_LONG_SCROLL_CIRCULAR);
+        lv_obj_set_width(hint_, width_ - 2 * kPadding);
         lv_label_set_text(hint_, hint_text_.c_str());
-        lv_obj_align(hint_, LV_ALIGN_TOP_MID, 0, 0);
-        lv_obj_set_width(info_line_, available);
-        lv_label_set_text(info_line_, (show_weather_ ? weather_ : date_).c_str());
-        lv_obj_align(info_line_, LV_ALIGN_TOP_MID, 0, rows * line);
+        lv_obj_align(hint_, LV_ALIGN_CENTER, 0, 0);
         return;
     }
-    const int lines =
-        lv_font_get_line_height(lv_obj_get_style_text_font(caption_, LV_PART_MAIN)) * 3 + 2;
-    const int h = pages() ? lines + 14 : 0;
+    const int row_height = lv_font_get_line_height(font_) + 4;
+    const int first = page_ * rows_;
+    const int count = pages() ? std::min(rows_, static_cast<int>(starts_.size()) - first) : 0;
+    const int reserved = pages() > 1 ? rows_ : count;
+    const int h = pages() ? reserved * row_height + 18 : 0;
     Place(face_, 0, kHeader, width_, height_ - kHeader - h);
     Visible(subtitle_, h > 0);
     if (!h)
         return;
     Place(subtitle_, 0, height_ - h, width_, h);
-    const size_t off = starts_[page_];
-    size_t end = page_ + 1 < pages() ? starts_[page_ + 1] : text_.size();
-    while (end > off && (text_[end - 1] == '\n' || text_[end - 1] == '\r'))
-        --end;
-    lv_label_set_text(caption_, text_.substr(off, end - off).c_str());
-    lv_obj_align(caption_, LV_ALIGN_CENTER, 0, -4);
+    const int top = 6 + (reserved - count) * row_height / 2;
+    for (int i = 0; i < count; ++i) {
+        const int line = first + i;
+        const auto off = starts_[line];
+        size_t end =
+            static_cast<size_t>(line + 1) < starts_.size() ? starts_[line + 1] : text_.size();
+        while (end > off &&
+               (text_[end - 1] == '\r' || text_[end - 1] == '\n' || text_[end - 1] == ' '))
+            --end;
+        auto* label = captions_[i];
+        lv_obj_set_size(label, width_ - 2 * kPadding, row_height);
+        lv_label_set_text(label, text_.substr(off, end - off).c_str());
+        lv_obj_align(label, LV_ALIGN_TOP_MID, 0, top + i * row_height);
+        Visible(label, true);
+    }
     Visible(meter_, pages() > 1);
     if (pages() > 1) {
         const int bar = std::max(5, 48 / pages());
@@ -520,13 +536,6 @@ bool RobotPanel::TurnPage(int delta) {
 }
 
 void RobotPanel::Tick() {
-    if (state_.idle && text_.empty() && !hidden_ && !state_.asleep && !drawer_open_ &&
-        !state_.network && !date_.empty() && !weather_.empty() &&
-        lv_tick_elaps(info_time_) >= 8000) {
-        show_weather_ = !show_weather_;
-        info_time_ = lv_tick_get();
-        lv_label_set_text(info_line_, (show_weather_ ? weather_ : date_).c_str());
-    }
     if (!state_.asleep && !drawer_open_ && !state_.network && page() < pages() &&
         lv_tick_elaps(page_time_) >= 4500)
         TurnPage(1);

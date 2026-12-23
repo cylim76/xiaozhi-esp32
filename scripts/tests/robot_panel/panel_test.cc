@@ -218,10 +218,13 @@ int main(int argc, char**) {
             cst836u::Decode(report, data->point) ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     });
     lv_obj_set_style_text_font(lv_screen_active(), &font_noto_sans_basic_20_4, 0);
-    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_black(), 0);
-    lv_obj_set_style_text_color(lv_screen_active(), lv_color_hex(0x91f6a6), 0);
     {
         RobotPanel panel;
+        auto theme = [&panel] {
+            const auto colors = panel.palette();
+            lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(colors.bg), 0);
+            lv_obj_set_style_text_color(lv_screen_active(), lv_color_hex(colors.text), 0);
+        };
         panel.Create(lv_screen_active(), &font_material_symbols_30_4,
                      [](A action) { last = action; });
         RobotMirror mirror;
@@ -234,6 +237,8 @@ int main(int argc, char**) {
                     using View = RobotMirror::View;
                     if (private_screen)
                         return View::Private;
+                    if (p.alert_visible())
+                        return View::Reminder;
                     if (p.asleep())
                         return View::Sleep;
                     if (p.network())
@@ -254,6 +259,7 @@ int main(int argc, char**) {
             state.volume = 45;
             state.speaking = true;
             panel.Sync(state);
+            theme();
             panel.Message("abc\n123\n456\n789\nabc\ndef\nxyz");
             assert(panel.pages() == 3 && panel.page() == 1);
             Advance(200);
@@ -290,6 +296,7 @@ int main(int argc, char**) {
             Capture("drawer", i);
             state.night = false;
             panel.Sync(state);
+            theme();
             panel.Layout(width, height);
             assert(panel.page() == 2);
             int left = std::max(0, width - 248);
@@ -314,6 +321,33 @@ int main(int argc, char**) {
             Advance(300);
             Tap(width - 32, height - 30);
             assert(last != A::Brighten);
+            panel.Message("你好！Hi ESP\n我在听，请说\n现在开始了\n下一页");
+            Advance(140);
+            assert(panel.pages() == 2);
+            Capture("lines", i);
+            int seen = 0, previous = 0;
+            for (unsigned k = 0; k < lv_obj_get_child_count(lv_screen_active()); ++k) {
+                auto* parent = lv_obj_get_child(lv_screen_active(), k);
+                for (unsigned j = 0; j < lv_obj_get_child_count(parent); ++j) {
+                    auto* label = lv_obj_get_child(parent, j);
+                    if (!lv_obj_check_type(label, &lv_label_class) || !lv_obj_is_visible(label))
+                        continue;
+                    const std::string text = lv_label_get_text(label);
+                    if (text != "你好！Hi ESP" && text != "我在听，请说" && text != "现在开始了")
+                        continue;
+                    lv_area_t box, parent_box;
+                    lv_obj_get_coords(label, &box);
+                    lv_obj_get_coords(parent, &parent_box);
+                    assert(box.y1 > previous && box.y1 > parent_box.y1 && box.y2 < parent_box.y2 &&
+                           box.y2 < height);
+                    assert(
+                        lv_area_get_height(&box) >=
+                        lv_font_get_line_height(lv_obj_get_style_text_font(label, LV_PART_MAIN)));
+                    previous = box.y2;
+                    ++seen;
+                }
+            }
+            assert(seen == 3);
             panel.Message("你好\n测试\n你好\n测试");
             assert(panel.pages() == 2);
             std::string large;
@@ -346,7 +380,14 @@ int main(int argc, char**) {
             Tap(width / 2, height / 2);
             Tap(width / 2, height / 2);
             assert(last == A::Talk);
-            panel.Standby("Say Hello", "Dec 23", "Cloudy 12 C");
+            ClockFace face{
+                13,
+                0,
+                {16, 1, true},
+                {{{16, 0, true}, {14, 2, true}, {12, 61, false}, {11, 3, false}, {10, 0, false}}}};
+            panel.Standby("请说：你好 / Hi ESP", face);
+            theme();
+            assert(panel.palette().bg == 0x0b1626 && panel.palette().text == 0xffffff);
             Advance(500);
             assert(!panel.pages());
             auto label = [](const char* text) {
@@ -362,19 +403,41 @@ int main(int argc, char**) {
                 }
                 return false;
             };
-            assert(label("Say Hello") && label("Dec 23"));
+            assert(label("请说：你好 / Hi ESP"));
+            Capture("clock", i);
+            state.night = true;
+            panel.Sync(state);
+            theme();
+            Advance(160);
+            assert(panel.palette().bg == 0 && panel.palette().text == 0x91f6a6);
+            Capture("clocknight", i);
+            state.night = false;
+            panel.Sync(state);
+            theme();
             Advance(8100);
             panel.Tick();
-            Advance(100);
-            assert(label("Say Hello") && label("Cloudy 12 C"));
+            assert(label("请说：你好 / Hi ESP"));
             panel.Message("Warning");
+            theme();
+            assert(panel.palette().bg == 0xf9faf4 && panel.palette().text == 0x173c40);
             Advance(100);
-            assert(label("Warning") && !label("Say Hello"));
+            assert(label("Warning") && !label("请说：你好 / Hi ESP"));
             panel.Message("");
-            panel.Standby("New word", "Dec 23", "");
+            panel.Standby("New word", face);
             Advance(100);
-            assert(label("New word") && label("Dec 23"));
-            panel.Standby("", "", "");
+            assert(label("New word"));
+            state.reminder_id = 1;
+            state.reminder = "Drink water";
+            panel.Sync(state);
+            Advance(90);
+            assert(panel.alert_visible());
+            Tap(40, height - 25);
+            assert(last == A::Later);
+            Tap(width - 40, height - 25);
+            assert(last == A::Done);
+            state.reminder_id = 0;
+            state.reminder.clear();
+            panel.Standby("", {});
             state.muted_mic = true;
             panel.Sync(state);
             Advance(1000);

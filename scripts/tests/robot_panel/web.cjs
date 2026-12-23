@@ -105,7 +105,7 @@ async function testMirror(page, el) {
     if (process.env.PANEL_SCREEN_DIR) {
         const dir = process.env.PANEL_SCREEN_DIR;
         await page.setViewportSize({width: 390, height: 844});
-        for (const name of ['face0', 'drawer3']) {
+        for (const name of ['face0', 'drawer3', 'clock0', 'clock3', 'clocknight3', 'lines3']) {
             fixture = fs.readFileSync(dir + '/' + name + '.screen');
             layout = fixture.readUInt32LE(8);
             await page.waitForFunction(([w, h]) => {
@@ -113,6 +113,7 @@ async function testMirror(page, el) {
                 return c.width === w && c.height === h && c.getContext('2d').getImageData(
                     0, 0, 1, 1).data[2] !== 255;
             }, [fixture.readUInt16LE(4), fixture.readUInt16LE(6)]);
+            await page.waitForTimeout(320);
             await page.screenshot({path: dir + '/' + name + '.png'});
         }
     }
@@ -175,8 +176,61 @@ async function testWeather(page, el, waitText) {
     console.log('PASS automatic weather, city selection, approximate phone location, clear and restore');
 }
 
+
+async function testAgenda(page,el,waitText){
+    const state={ok:true,clock:'2026-12-23 15:00',start:8,end:21,enabled:false,bird:false,items:[]};
+    const commands=[];
+    await page.route('**/api/reminders',route=>{
+        const request=route.request(),data=request.postDataJSON();
+        assert.equal(request.headers()['x-robot-screen'],'1');
+        if(data.action!=='status')commands.push(data);
+        if(data.action==='chime')Object.assign(state,data);
+        if(data.action==='add')state.items.push({...data,id:1,enabled:true,pending:false});
+        if(data.action==='edit')Object.assign(state.items[0],data);
+        if(data.action==='later')Object.assign(state.items[0],{pending:false,resume:'15:10'});
+        if(data.action==='toggle')state.items[0].enabled=data.enabled;
+        if(data.action==='delete')state.items=[];
+        return route.fulfill({json:state});
+    });
+    await el('clockTab').click();
+    await waitText('robotTime','15:00');
+    for(const width of [320,390,900]){
+        await page.setViewportSize({width,height:780});
+        assert(await el('clockPanel').evaluate(p=>p.scrollWidth<=p.clientWidth+1));
+    }
+    await el('chimeEnabled').check();
+    await el('chimeStart').selectOption('22');await el('chimeEnd').selectOption('7');
+    await el('chimeStyle').selectOption('bird');
+    await waitText('chimeRange','10 次');
+    await el('saveChime').click();await waitText('agendaNote','已保存');
+    assert.deepEqual(commands.at(-1),{action:'chime',enabled:true,bird:true,start:22,end:7});
+    await el('agendaText').fill('<b>喝水</b>');await el('agendaRepeat').selectOption('weekdays');
+    await el('agendaAt').fill('15:00');await el('saveAgenda').click();
+    await waitText('agendaList','<b>喝水</b>');
+    assert.equal(await el('agendaList').locator('b b').count(),0);
+    const click=name=>el('agendaList').getByText(name,{exact:true}).click();
+    await click('编辑');await el('agendaText').fill('休息');await el('saveAgenda').click();
+    await waitText('agendaList','休息');
+    await click('暂停');await waitText('agendaList','已停用');
+    await click('启用');await waitText('agendaList','已启用');
+    state.items[0].pending=true;
+    await el('agendaReload').click();
+    await click('10 分钟后');await waitText('agendaList','15:10');
+    page.once('dialog',d=>d.accept());
+    await click('删除');await waitText('agendaList','暂无提醒');
+    await el('displayTab').click();
+    console.log('PASS hourly interval, sound, reminder add/edit/pause/enable/snooze/delete');
+}
+
 async function run() {
-    const source = fs.readFileSync('main/boards/bread-compact-wifi-lcd/text_chat_server.cc', 'utf8');
+    const board = 'main/boards/bread-compact-wifi-lcd/';
+    const source = fs.readFileSync(board + 'text_chat_server.cc', 'utf8');
+    // The mock server doesn't exercise ESP-IDF's route table. Count both optional features.
+    const korean = fs.readFileSync(board + 'korean_wake_setup.cc', 'utf8');
+    const slots = Number(source.match(/config\.max_uri_handlers\s*=\s*(\d+)/)[1]);
+    const routes = (source + korean).match(/\bhttpd_register_uri_handler\s*\(/g).length;
+    assert(slots >= routes, 'HTTP handler limit is too low for bilingual firmware');
+    console.log('PASS HTTP route capacity', routes, '/', slots);
     const html = source.match(/R"html\(([\s\S]*?)\)html"/)[1];
     const browser = await chromium.launch({executablePath: process.env.CHROMIUM});
     try {
@@ -233,6 +287,7 @@ async function run() {
         }
         await testMirror(page, el);
         await testWeather(page, el, waitText);
+        await testAgenda(page, el, waitText);
         await el('displayAngle').selectOption('90');
         sync({volume: 55, brightness: 65, mic_muted: true, night: true, touch: 'CST836U（0x15 已响应）'});
         await waitText('quickVolume', '55%');

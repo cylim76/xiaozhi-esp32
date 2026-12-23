@@ -6,6 +6,7 @@
 #include "backlight.h"
 #include "board.h"
 #include "lvgl_theme.h"
+#include "robot_clock_service.h"
 #include "robot_schedule.h"
 #include "robot_weather.h"
 #include "settings.h"
@@ -59,6 +60,8 @@ void RobotLcdDisplay::SetupUI() {
                 return View::Private;
             if (lcd.panel_.asleep())
                 return View::Sleep;
+            if (lcd.panel_.alert_visible() && !lcd.panel_.drawer_open())
+                return View::Reminder;
             if (lcd.panel_.network())
                 return View::Network;
             return lcd.panel_.drawer_open() ? View::Drawer : View::Main;
@@ -77,31 +80,36 @@ RobotMirror::Result RobotLcdDisplay::ScreenRequest(const uint32_t* request, bool
     return result;
 }
 
+void RobotLcdDisplay::ApplyPanelColors(bool force) {
+    const auto colors = panel_.palette();
+    if (!force && panel_background_ == colors.bg)
+        return;
+    panel_background_ = colors.bg;
+    auto* screen = lv_screen_active();
+    for (auto* obj : {screen, container_, top_bar_})
+        lv_obj_set_style_bg_color(obj, lv_color_hex(colors.bg), 0);
+    for (auto* obj :
+         {screen, network_label_, mute_label_, battery_label_, status_label_, notification_label_})
+        lv_obj_set_style_text_color(obj, lv_color_hex(colors.text), 0);
+}
+
 void RobotLcdDisplay::LayoutPanel() {
     const int w = lv_display_get_horizontal_resolution(display_);
     const int h = lv_display_get_vertical_resolution(display_);
     controls_.night = current_theme_->name() == "dark";
-    auto color = lv_color_hex(controls_.night ? 0x91f6a6 : 0x173c40);
-    auto bg = lv_color_hex(controls_.night ? 0x000000 : 0xf9faf4);
-    auto* screen = lv_screen_active();
-    for (auto* obj : {screen, container_, top_bar_})
-        lv_obj_set_style_bg_color(obj, bg, 0);
-    for (auto* obj :
-         {screen, network_label_, mute_label_, battery_label_, status_label_, notification_label_})
-        lv_obj_set_style_text_color(obj, color, 0);
     lv_obj_set_width(top_bar_, w - 44);
     lv_obj_set_height(top_bar_, 42);
     lv_obj_align(top_bar_, LV_ALIGN_TOP_LEFT, 0, 0);
     // Only the icon row reserves the gear. The time is centered on the entire LCD.
     lv_obj_set_size(status_bar_, w, 42);
     lv_obj_align(status_bar_, LV_ALIGN_TOP_MID, 0, 0);
-    lv_obj_align(status_bar_, LV_ALIGN_TOP_LEFT, 0, 0);
     for (auto* label : {status_label_, notification_label_}) {
         lv_obj_set_width(label, w - 140);
         lv_label_set_long_mode(label, LV_LABEL_LONG_SCROLL_CIRCULAR);
     }
     panel_.Sync(controls_);
     panel_.Layout(w, h);
+    ApplyPanelColors(true);
 }
 
 void RobotLcdDisplay::SetTheme(Theme* theme) {
@@ -159,15 +167,19 @@ void RobotLcdDisplay::SetChatMessage(const char* role, const char* content) {
     if (!HasPanel())
         return SpiLcdDisplay::SetChatMessage(role, content);
     DisplayLockGuard guard(this);
-    if (guard)
+    if (guard) {
         panel_.Message(content);
+        ApplyPanelColors();
+    }
 }
 void RobotLcdDisplay::RemoveChatMessage(const char* role, const char* content) {
     if (!HasPanel())
         return SpiLcdDisplay::RemoveChatMessage(role, content);
     DisplayLockGuard guard(this);
-    if (guard)
+    if (guard) {
         panel_.Remove(content);
+        ApplyPanelColors();
+    }
 }
 void RobotLcdDisplay::ClearChatMessages() {
     if (!HasPanel())
@@ -178,8 +190,10 @@ void RobotLcdDisplay::SetHideSubtitle(bool hide) {
     if (!HasPanel())
         return SpiLcdDisplay::SetHideSubtitle(hide);
     DisplayLockGuard guard(this);
-    if (guard)
+    if (guard) {
         panel_.HideSubtitles(hide);
+        ApplyPanelColors();
+    }
 }
 bool RobotLcdDisplay::SetEmotion(const char* emotion) {
     if (!HasPanel())
@@ -207,6 +221,7 @@ void RobotLcdDisplay::ShowWifiProvisioning(const std::string& ssid, const std::s
         if (guard) {
             panel_.CloseDrawer();
             panel_.Sync(controls_);
+            ApplyPanelColors();
         }
     }
     SpiLcdDisplay::ShowWifiProvisioning(ssid, url);
@@ -269,13 +284,22 @@ void RobotLcdDisplay::RefreshControls() {
     if (c.ip == "0.0.0.0")
         c.ip.clear();
 
-    auto weather = RobotWeather::Instance().Update(online && c.clock_valid, c.idle);
+    ClockFace face;
+    if (c.clock_valid) {
+        face.hour = local.tm_hour;
+        face.minute = local.tm_min;
+    }
+    RobotWeather::Instance().Update(online && c.clock_valid, c.idle, &face);
+    const auto cue =
+        robot_clock::Tick(seconds, c.idle && app.GetAudioService().IsPlaybackIdle(), c.volume > 0);
+    c.reminder_id = cue.id;
+    c.reminder = cue.text;
     std::string hint;
     char date[48]{};
     if (c.idle) {
         if (c.clock_valid) {
             static constexpr const char* days[] = {"日", "一", "二", "三", "四", "五", "六"};
-            std::snprintf(date, sizeof(date), "%d月%d日  星期%s", local.tm_mon + 1, local.tm_mday,
+            std::snprintf(date, sizeof(date), "%02d/%02d 周%s", local.tm_mon + 1, local.tm_mday,
                           days[local.tm_wday]);
         }
         if (c.muted_mic) {
@@ -290,23 +314,28 @@ void RobotLcdDisplay::RefreshControls() {
                     unique += " / ";
                 unique += *it;
             }
-            if (!unique.empty()) {
-                hint = Lang::Strings::WAKE_WORD_HINT;
-                if (auto pos = hint.find("%s"); pos != std::string::npos)
-                    hint.replace(pos, 2, unique);
-                else
-                    hint = unique;
-            }
+            if (!unique.empty())
+                hint = "请说：" + unique;
         }
     }
     DisplayLockGuard guard(this);
     if (!guard)
         return;
-    panel_.Standby(hint, date, weather);
+    if (c.idle && c.clock_valid && status_label_) {
+        if (lv_display_get_horizontal_resolution(display_) > 240) {
+            static constexpr const char* days[] = {"日", "一", "二", "三", "四", "五", "六"};
+            std::snprintf(date, sizeof(date), "%d月%d日 星期%s", local.tm_mon + 1, local.tm_mday,
+                          days[local.tm_wday]);
+        }
+        if (std::strcmp(lv_label_get_text(status_label_), date) != 0)
+            lv_label_set_text(status_label_, date);
+    }
+    panel_.Standby(hint, face);
     panel_.Tick();
     c.page = panel_.page();
     c.pages = panel_.pages();
     panel_.Sync(c);
+    ApplyPanelColors();
 }
 
 const char* RobotLcdDisplay::ApplyControl(PanelAction action, int value) {
@@ -316,6 +345,18 @@ const char* RobotLcdDisplay::ApplyControl(PanelAction action, int value) {
     auto& c = controls_;
     auto* backlight = Board::GetInstance().GetBacklight();
     switch (action) {
+        case A::Later:
+        case A::Done: {
+            if (!c.reminder_id)
+                return "没有待处理的提醒";
+            const std::string op = action == A::Later ? "later" : "done";
+            const auto result = robot_clock::Command(
+                "{\"action\":\"" + op + "\",\"id\":" + std::to_string(c.reminder_id) + "}");
+            if (result.find("\"ok\":true") == std::string::npos)
+                return "处理提醒失败";
+            robot_clock::Stop();
+            break;
+        }
         case A::Night: {
             const bool night = value < 0 ? !c.night : value == 1;
             SetNight(night);
