@@ -12,7 +12,12 @@
 | 安装只监听本机的韩语模型服务 | `sudo bash deploy.sh ko-wake` |
 | 依次部署 MCP 和本机韩语模型服务 | `sudo bash deploy.sh all --instance home` |
 | 查看运行状态 | `sudo bash deploy.sh status` |
-| 进入原管理菜单 | `sudo bash deploy.sh menu` |
+| 从官方 main 快进并升级已有服务 | `bash deploy.sh update` |
+| 仅比较本机与当前检出的程序 | `sudo bash deploy.sh upgrade --check` |
+| 使用当前可信源码升级 | `sudo bash deploy.sh upgrade` |
+| 仅创建本机服务加密快照 | `sudo bash deploy.sh backup` |
+| 撤回最近一次升级或完成中断的恢复 | `sudo bash deploy.sh rollback` |
+| 进入管理菜单 | `sudo bash deploy.sh menu` |
 
 首次安装 MCP 会询问小智接入点、OpenAI API Key 和模型。使用当前账号可用的模型。脚本准备共享程序、依赖和 systemd 模板，然后启用实例并检查连接和搜索工具进程。重复运行会复用已有凭据和运行中的连接。已停止的实例会重新启动。新实例连接失败时回退该实例，其他实例保持原状。已有配置和输入文件冲突时会停止，请通过菜单修改。组合部署按顺序执行，第二项失败时保留第一项，可单独重试失败的服务。
 
@@ -29,6 +34,42 @@ sudo bash deploy.sh mcp --instance home --env-file /root/xiaozhi.env
 ```
 
 韩语服务首次默认绑定 `127.0.0.1:18765`，机器人直连时需要可达的 HTTPS 地址。使用现有证书和密钥可运行 `sudo bash deploy.sh ko-wake --tls /path/to/fullchain.pem /path/to/privkey.pem 8443`。未指定证书时再次部署会复用原服务，不改已有监听方式。首次安装会补齐 Python venv、FFmpeg 等依赖。以下旧版命令均从 `deploy_mcp_service/` 子目录执行，仍可用于证书、配对和管理。
+
+## 已安装服务的升级与回滚
+
+使用 Ubuntu 24.04、systemd、GnuPG 和本项目标准安装目录。首次使用新命令前，在可信的独立源码目录取得新版脚本。不要把仓库检出到 `/opt/xiaozhi-mcp` 或 `/opt/xiaozhi-ko-wake`。已经有干净的官方 `main` 检出时可按以下步骤操作。以前只复制过子目录时，先在普通用户目录执行 `git clone https://github.com/cylim76/xiaozhi-esp32.git` 并进入新目录。
+
+```bash
+# 首次取得新版入口，先确认是正确的 main 且没有未保存的改动
+git status --short --branch
+git remote get-url origin
+git pull --ff-only origin main
+bash deploy.sh --check
+sudo bash deploy.sh status
+sudo bash deploy.sh upgrade --check
+sudo bash deploy.sh upgrade
+```
+
+以后用普通用户执行 `bash deploy.sh update` 即可。脚本只接受官方 HTTPS origin 的干净 main，拒绝独立提交、分叉和本地修改，快进后检查脚本并通过 sudo 执行升级。此命令信任并运行上游代码，需要审查时可分开同步、检查并执行 `sudo bash deploy.sh upgrade`。菜单的升级使用当前检出。旧单实例先通过菜单「迁移旧版单实例」完成迁移。遇到自定义 systemd 覆盖、异常状态或缺少文件时先人工核对。
+
+1. 仅处理已安装服务。检测到程序、桥接版本或依赖清单变化才升级。版本相同会直接返回，需要主动备份可运行 `sudo bash deploy.sh backup`。不会自动创建 home，保留已停止的实例和原自启设置。
+2. 在同一文件系统准备候选目录，清单未变时复制现有虚拟环境，变化时重建并执行依赖检查。桥接更新或文件摘要不符时需要访问 GitHub，依赖变化时需要软件包源。保留足够的磁盘空间。运行中的韩语生成任务完成后再操作。
+3. 用 SQLite 在线备份接口保存配对、任务及模型，连同 MCP 各实例配置、服务单元、程序、依赖清单、启停状态及韩语直连 TLS 证书和私钥加密。复读校验失败会在停机前中止。
+4. 只短暂停止受影响且原先运行的实例。启动后核对 MCP 新进程的 WebSocket 连接和搜索进程、韩语本机 HTTP 或 HTTPS `/health`、原有设备记录。未改动的服务继续运行。操作后再用原设备测试一次搜索和已配对的韩语试听，确认公网链路和模型可用。
+5. 切换或检查失败会尝试一起恢复旧程序和虚拟环境。手动 `sudo bash deploy.sh rollback` 可撤回最近一次成功升级，撤回前也会备份。程序回退沿用当前配置、证书和数据库，保留升级后新增的配对。Git 检出保持不变。断电、进程被强制结束或回滚失败时，先检查磁盘和服务日志，再用同一命令恢复未完成的切换。存在 `pending.json` 时禁止继续升级。
+
+### 备份保管与灾难恢复
+
+- 加密快照放在 `/var/backups/xiaozhi-services/*.tar.gz.gpg`。首次创建的随机密钥为 `/etc/xiaozhi-upgrade/backup.key`，由 root 保管。请把密钥和快照分开安全备份，不能上传到仓库。密钥丢失后无法解密。外部反向代理配置和 ACME 续期账户需另行保管。
+- `/opt/.xiaozhi-upgrades/` 保留本机回滚所需的程序目录、虚拟环境和事务记录。没有自动清理，定期检查空间。不要删除最近一次升级或待恢复事务引用的目录。
+- 自动快照和下文 MCP 导入包格式不同。需要灾难恢复时，先在仅 root 可读的隔离目录检查归档。以下示例只列出内容。用实际快照路径替换示例文件名。
+
+```bash
+sudo gpg --batch --pinentry-mode loopback --passphrase-file /etc/xiaozhi-upgrade/backup.key \
+  --decrypt /var/backups/xiaozhi-services/TIMESTAMP.tar.gz.gpg | tar -tzf -
+```
+
+先保存当前现场，停止目标服务，将可信归档解到隔离目录。按清单核对程序、依赖、单元、配置文件和权限，按需重建虚拟环境。恢复 SQLite 前核对备份时间及新增配对，另存原数据库和关联的 WAL、SHM 文件，避免把不同时点的数据混用。恢复后执行 `systemctl daemon-reload`，按 `services.json` 的原状态恢复启停并重新验证。避免在两台主机同时连接同一接入点。
 
 ## 韩语自定义唤醒服务
 

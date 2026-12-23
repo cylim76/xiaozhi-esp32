@@ -10,6 +10,8 @@
 
 在 Ubuntu 24.04 的项目根目录运行 `bash deploy.sh --check` 做离线检查，`sudo bash deploy.sh` 一键部署 MCP 搜索，`sudo bash deploy.sh ko-wake` 部署本机韩语模型服务。详见[部署选择与配置](deploy_mcp_service/README.md)。[中文自定义唤醒词](docs/SOFTWARE.md#中文唤醒词切换)在机器人本地配置。
 
+已安装服务的升级、加密备份与回滚见[服务升级说明](deploy_mcp_service/README.md#已安装服务的升级与回滚)。从新版脚本开始，可在干净的官方 main 检出用普通用户运行 `bash deploy.sh update`。
+
 ## Introduction
 
 👉 [Human: Give AI a camera vs AI: Instantly finds out the owner hasn't washed hair for three days【bilibili】](https://www.bilibili.com/video/BV1bpjgzKEhd/)

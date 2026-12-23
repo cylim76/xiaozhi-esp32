@@ -14,6 +14,11 @@ usage() {
   sudo bash deploy.sh [mcp] [--instance home] [--env-file /root/xiaozhi.env]
   sudo bash deploy.sh ko-wake [--tls FULLCHAIN.pem PRIVKEY.pem [PORT]]
   sudo bash deploy.sh all [--instance home] [--env-file /root/xiaozhi.env]
+  bash deploy.sh update                 普通用户快进官方 main 并升级
+  sudo bash deploy.sh upgrade --check   检查现有服务与本地源码的差异
+  sudo bash deploy.sh upgrade           自动备份并升级已安装服务
+  sudo bash deploy.sh backup            仅创建并校验本机加密快照
+  sudo bash deploy.sh rollback          撤回最近一次升级或恢复中断的切换
   sudo bash deploy.sh status
   sudo bash deploy.sh menu
   bash deploy.sh --check
@@ -38,7 +43,8 @@ directory = pathlib.Path(sys.argv[1])
 if sys.version_info < (3, 10):
     sys.exit("需要 Python 3.10 或更高版本")
 
-for name in ("mcp_admin.py", "mcp_archive.py", "ko_wake_generator.py", "ko_wake_service.py"):
+for name in ("mcp_admin.py", "mcp_archive.py", "service_upgrade.py", "service_snapshot.py",
+             "ko_wake_generator.py", "ko_wake_service.py"):
     compile((directory / name).read_bytes(), name, "exec")
 with tempfile.TemporaryDirectory() as work:
     subprocess.run(["bash", str(directory / "deploymcp.sh"), "--extract", work], check=True)
@@ -59,7 +65,25 @@ done
 case ${1:-} in
     help) usage; exit 0 ;;
     --check) [[ $# == 1 ]] || { usage >&2; exit 2; }; check_files; exit 0 ;;
-    mcp|all|ko-wake|status|menu) mode=$1; shift ;;
+    update)
+        [[ $# == 1 && $EUID != 0 ]] || { echo '请在普通用户的可信 main 检出运行 bash deploy.sh update。' >&2; exit 2; }
+        cd "$root"
+        origin=$(git remote get-url origin)
+        if [[ ${origin%.git} != https://github.com/cylim76/xiaozhi-esp32 ||
+              $(git rev-parse --show-toplevel) != "$root" || $(git branch --show-current) != main ]]; then
+            echo '请使用官方 HTTPS origin 和 main 分支。' >&2
+            exit 1
+        fi
+        changes=$(git status --porcelain --untracked-files=normal)
+        [[ -z $changes ]] || { echo '存在本地修改或未跟踪文件，请先妥善保存。' >&2; exit 1; }
+        git fetch --no-tags origin refs/heads/main
+        target=$(git rev-parse --verify FETCH_HEAD)
+        git merge-base --is-ancestor HEAD "$target" || { echo '本地有独立提交，停止同步。' >&2; exit 1; }
+        git merge --ff-only --no-overwrite-ignore "$target"
+        bash "$root/deploy.sh" --check
+        exec sudo bash "$root/deploy.sh" upgrade
+        ;;
+    mcp|all|ko-wake|status|menu|upgrade|backup|rollback) mode=$1; shift ;;
     ''|--instance|--env-file) mode=mcp ;;
     *) usage >&2; exit 2 ;;
 esac
@@ -69,9 +93,11 @@ if [[ ! -d /run/systemd/system || $EUID != 0 ]]; then
 fi
 export PYTHONDONTWRITEBYTECODE=1
 case $mode in
-    status|menu)
+    upgrade|backup|rollback|menu)
+        exec python3 -B "$services/service_upgrade.py" "$mode" "$@"
+        ;;
+    status)
         [[ $# == 0 ]] || { usage >&2; exit 2; }
-        if [[ $mode == menu ]]; then exec bash "$manager"; fi
         bash "$manager" status
         if [[ -e /etc/systemd/system/xiaozhi-ko-wake.service ]]; then
             printf 'xiaozhi-ko-wake.service '

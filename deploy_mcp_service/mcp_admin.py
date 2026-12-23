@@ -2,6 +2,7 @@
 """Manage XiaoZhi search instances on a systemd host."""
 
 import argparse
+from contextlib import contextmanager
 import fcntl
 import getpass
 import os
@@ -29,6 +30,7 @@ LEGACY_ENV = Path("/etc/xiaozhi-mcp.env")
 LEGACY_SERVICE = "xiaozhi-mcp.service"
 BRIDGE = "https://github.com/78/mcp-calculator.git"
 BRIDGE_REVISION = "c537f71d61fd73b47d6c8955b5df6d3721acf4e4"
+BRIDGE_SHA256 = "31af96a0bd83062251bafe31c22cc01dc02a6b687c5775c5f70e3cf552372df8"
 UNIT = b"""[Unit]
 Description=XiaoZhi MCP Web Search Bridge (%i)
 Wants=network-online.target
@@ -191,6 +193,19 @@ def current_runtime():
     return files, revision
 
 
+def release_files(directory):
+    """Get the pinned bridge and the search payload from this checkout."""
+    run("bash", str(HERE / "deploymcp.sh"), "--extract", str(directory))
+    run("git", "init", "--quiet", str(directory))
+    run("git", "-C", str(directory), "fetch", "--no-tags", "--depth=1", BRIDGE, BRIDGE_REVISION)
+    run("git", "-C", str(directory), "checkout", "--quiet", "--detach", BRIDGE_REVISION)
+    files = {name: (directory / name).read_bytes() for name in RUNTIME_FILES}
+    validate_runtime(files, BRIDGE_REVISION)
+    if digest(files["mcp_pipe.py"]) != BRIDGE_SHA256:
+        raise OperationError("桥接程序与锁定版本的摘要不符。")
+    return files
+
+
 def prepare_runtime(bundle=None):
     if exists(APP):
         if APP.is_symlink() or not (APP / ".venv/bin/python").is_file():
@@ -210,12 +225,7 @@ def prepare_runtime(bundle=None):
         run("apt-get", "install", "-y", *packages)
     if bundle is None:
         with TemporaryDirectory(dir="/run", prefix="xiaozhi-mcp-source-") as directory:
-            temp = Path(directory)
-            run("bash", str(HERE / "deploymcp.sh"), "--extract", str(temp))
-            run("git", "init", "--quiet", str(temp))
-            run("git", "-C", str(temp), "fetch", "--no-tags", "--depth=1", BRIDGE, BRIDGE_REVISION)
-            run("git", "-C", str(temp), "checkout", "--quiet", "--detach", BRIDGE_REVISION)
-            files = {name: (temp / name).read_bytes() for name in RUNTIME_FILES}
+            files = release_files(Path(directory))
         revision = BRIDGE_REVISION
     else:
         files, revision = bundle.runtime, bundle.revision
@@ -554,13 +564,16 @@ def show_status():
         print("发现待迁移的旧版 xiaozhi-mcp 服务。")
 
 
-def manage_menu():
+def manage_menu(maintenance=None):
     while True:
-        command = console_menu("小智 MCP 多智能体管理", [
+        options = [
             "添加智能体", "修改智能体配置", "查看实例状态", "启停实例", "备份 / 还原",
-            "迁移旧版单实例", "韩语唤醒服务", "退出",
-        ])
-        if command in (None, 7):
+            "迁移旧版单实例", "韩语唤醒服务",
+        ]
+        if maintenance:
+            options += ["检查当前源码与服务版本", "备份并升级已安装服务", "回滚上次服务升级", "创建全服务加密快照"]
+        command = console_menu("小智服务器管理", options + ["退出"])
+        if command in (None, len(options)):
             return
         try:
             if command == 0:
@@ -601,6 +614,12 @@ def manage_menu():
                 action = console_menu("韩语唤醒服务", ["查看服务状态", "生成一次性配对码", "返回"])
                 if action in (0, 1):
                     run("bash", str(HERE / "ko_wake_admin.sh"), ("status", "pair-code")[action])
+            elif command == 7:
+                maintenance("check")
+            elif command in (8, 9) and confirm("操作可能短暂中断服务。继续？"):
+                maintenance("upgrade" if command == 8 else "rollback")
+            elif command == 10:
+                maintenance("backup")
         except (ValueError, OperationError, OSError) as exc:
             print(f"操作未完成：{exc}", file=sys.stderr)
         input("\n按 Enter 返回菜单。")
@@ -612,6 +631,18 @@ def backup_shell():
         backup_menu()
     elif choice == 1:
         restore_menu()
+
+
+@contextmanager
+def management_lock():
+    if os.geteuid() != 0 or not Path("/run/systemd/system").is_dir():
+        raise OperationError("请在使用 systemd 的 Linux 服务器上以 root 或 sudo 运行。")
+    with open("/run/lock/xiaozhi-mcp-deploy.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise OperationError("另一个 MCP 管理操作正在运行。") from exc
+        yield
 
 
 def main():
@@ -631,13 +662,7 @@ def main():
     if options.operation == "print-template":
         sys.stdout.buffer.write(UNIT)
         return
-    if os.geteuid() != 0 or not Path("/run/systemd/system").is_dir():
-        raise OperationError("请在使用 systemd 的 Linux 服务器上以 root 或 sudo 运行。")
-    with open("/run/lock/xiaozhi-mcp-deploy.lock", "a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise OperationError("另一个 MCP 管理操作正在运行。") from exc
+    with management_lock():
         if options.operation == "deploy":
             deploy_instance(options.instance, options.env_file)
         elif options.operation == "migrate":
