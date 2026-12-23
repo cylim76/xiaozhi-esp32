@@ -12,12 +12,15 @@
 #include "led/single_led.h"
 
 #include <driver/i2c_master.h>
-#include <esp_log.h>
-#include <esp_lcd_panel_vendor.h>
+#include <driver/spi_common.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
-#include <driver/spi_common.h>
+#include <esp_lcd_panel_vendor.h>
+#include <esp_log.h>
+#include <lwip/inet.h>
+#include <lwip/sockets.h>
 #include <nvs.h>
+#include <wifi_manager.h>
 
 #include <array>
 
@@ -68,6 +71,43 @@ namespace {
 
 constexpr char kDisplaySettingsNamespace[] = "display";
 constexpr char kRotationKey[] = "rotation";
+
+std::string QueryLocalIp(RobotLcdDisplay* display) {
+    auto& wifi = WifiManager::GetInstance();
+    if (wifi.IsConfigMode()) {
+        return "正在配网，连上家庭 Wi-Fi 后再问我吧。";
+    }
+    if (!wifi.IsConnected()) {
+        return "还没有连接 Wi-Fi，暂时没有局域网地址。";
+    }
+
+    const auto ip = wifi.GetIpAddress();
+    in_addr address{};
+    // lwIP also accepts shortened and hexadecimal addresses. Only read dotted decimal.
+    char canonical[INET_ADDRSTRLEN];
+    if (inet_pton(AF_INET, ip.c_str(), &address) != 1 || address.s_addr == INADDR_ANY ||
+        address.s_addr == INADDR_BROADCAST ||
+        !inet_ntop(AF_INET, &address, canonical, sizeof(canonical)) || ip != canonical) {
+        return "还没有取得有效的局域网地址，请稍后再问。";
+    }
+
+    if (display && display->HasPanel()) {
+        // MCP runs on the application task. Explicitly open (never toggle) the same
+        // timed network page as the web UI, including wake and state broadcast.
+        TextChatServer::GetInstance().HandleControl(PanelAction::Network, 1);
+        if (display->controls().ip != ip) {
+            return "网络地址正在变化，请稍后再问。";
+        }
+    }
+
+    static constexpr const char* digits[] = {"零", "一", "二", "三", "四",
+                                             "五", "六", "七", "八", "九"};
+    std::string spoken;
+    for (char c : ip) {
+        spoken += c == '.' ? "，点，" : digits[c - '0'];
+    }
+    return "局域网 IPv4 为 " + ip + "。中文读法是「我的局域网 IP 地址是，" + spoken + "。」";
+}
 
 }  // namespace
 
@@ -251,6 +291,15 @@ private:
 
     // 物联网初始化，添加对 AI 可见设备
     void InitializeTools() {
+        McpServer::GetInstance().AddTool(
+            "self.network.get_local_ip",
+            "查询小智当前 Wi-Fi 局域网 IPv4，并在支持的屏幕显示本机网页二维码。"
+            "用户问你的 IP 地址是多少、怎么打开小智网页或要求显示本机网页二维码时，"
+            "每次都调用此工具。中文语音只读返回的中文读法，逐位读数字，点要读出。"
+            "若地址不可用，直接告知原因，不要猜测或沿用旧地址。"
+            "For this robot's LAN IP only, not the router, Zigbee gateway or public IP.",
+            PropertyList(),
+            [this](const PropertyList&) -> ReturnValue { return QueryLocalIp(display_); });
         McpServer::GetInstance().AddTool(
             "self.audio_speaker.stop",
             "Immediately stop the current music, audio playback, spoken response, and active "
