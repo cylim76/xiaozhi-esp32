@@ -1,5 +1,7 @@
 # 当前状态
 
+- [Build Boards](../.github/workflows/build.yml) 新上传的测试固件保留 3 天。需要长期回退的版本请及时另存。GitHub Releases 的固件和编译缓存不受此设置影响。
+
 核对日期 2026-12-24（Asia/Shanghai）。机器人源码为 2.6.0。LCD 快捷设置已合入 [5a8cb55](https://github.com/cylim76/xiaozhi-esp32/commit/5a8cb55)。
 
 - [服务器升级](../deploy_mcp_service/README.md#已安装服务的升级与回滚)已支持检查、快进更新、加密快照、失败回滚和手动撤回。Linux 隔离验证通过，尚未在实际服务器验证 systemd 和小智云端重连。
