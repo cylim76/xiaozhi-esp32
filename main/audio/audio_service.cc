@@ -876,6 +876,28 @@ bool AudioService::IsPlaybackIdle() {
     return IsPlaybackDrainedLocked();
 }
 
+uint32_t AudioService::PlaybackGeneration() {
+    std::lock_guard lock(audio_queue_mutex_);
+    return playback_generation_;
+}
+
+bool AudioService::EnqueueLocalPcm(std::vector<int16_t> pcm, uint32_t generation) {
+    std::unique_lock lock(audio_queue_mutex_);
+    const bool ready = audio_queue_cv_.wait_for(lock, std::chrono::milliseconds(750), [&] {
+        return service_stopped_.load() || generation != playback_generation_ || !audio_playback_queue_.full();
+    });
+    if (!ready || service_stopped_.load() || generation != playback_generation_) {
+        return false;
+    }
+    AudioTask task{};
+    task.type = kAudioTaskTypeDecodeToPlaybackQueue;
+    task.pcm = std::move(pcm);
+    audio_playback_queue_.push_back(std::move(task));
+    playback_drained_notified_ = false;
+    audio_queue_cv_.notify_all();
+    return true;
+}
+
 void AudioService::ResetDecoder() {
     bool notify_drained = false;
     {

@@ -242,17 +242,18 @@ void Run(void*) {
                 if (wifi_audio) {
                     uploading = true;
                     Notify("正在通过 Wi-Fi 查询库存");
-                    const auto result = switching
-                        ? std::string()
-                        : office_inventory::Query({wifi_audio.get(), chunks * kChunkBytes});
-                    finish();
-                    if (!result.empty()) {
-                        app.Schedule([result] {
+                    const auto generation = audio.PlaybackGeneration();
+                    if (!switching) {
+                        const auto result = office_inventory::Query({wifi_audio.get(), chunks * kChunkBytes});
+                        wifi_audio.reset();
+                        app.Schedule([text = result.text] {
                             auto* display = Board::GetInstance().GetDisplay();
                             display->ShowNotification("Wi-Fi 库存查询已返回");
-                            display->SetChatMessage("office_inventory", result.c_str());
+                            display->SetChatMessage("office_inventory", text.c_str());
                         });
+                        office_inventory::PlayAnswer(result.speech_id, generation);
                     }
+                    finish();
                 } else {
                     char payload[32];
                     std::snprintf(payload, sizeof(payload), "{\"chunks\":%lu}",

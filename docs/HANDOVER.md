@@ -8,4 +8,4 @@
 6. 待命时钟、字幕和「报时与提醒」的方式见 [SOFTWARE](SOFTWARE.md)。使用 [TESTING](TESTING.md) 的模拟时间验证跨日和计数。现场测试用临时提醒，完成后清理该条并恢复原有设置。避免提交提醒内容或屏幕照片。
 7. 在根目录用 `bash deploy.sh --check` 离线检查服务入口。实际部署和凭据留在服务器侧，操作见 [DEPLOYMENT](DEPLOYMENT.md)。中文词切换与新词试说见 [SOFTWARE](SOFTWARE.md#中文唤醒词切换)。
 8. 当前优先做 [ROADMAP](ROADMAP.md) 里已授权的验证。能访问的会话、源码及 CI 已交叉核对；较早对话工具输出、当时失败日志及用户现场记录并非完整可取。缺口应从 Git 或经授权的现场实测补齐。
-9. 办公双通道使用四键中韩双语触控固件。USB 配对 Bridge `0.3.0-preview.3`，Wi-Fi 需要支持办公语音的企业 HTTPS Server。切换和配置见[软件说明](SOFTWARE.md#家庭与办公模式)，实体检查使用原生 USB、获准的测试 Wi-Fi 和模拟库存。
+9. 办公双通道使用四键中韩双语触控固件。两轮型号查询使用 Bridge `0.3.0-preview.5` 和支持候选接口的企业版 Server。办公 Wi-Fi 使用企业 HTTPS 并在服务端配置普通话识别和朗读。切换和配置见[软件说明](SOFTWARE.md#家庭与办公模式)，实体检查使用原生 USB、获准的测试 Wi-Fi 和模拟库存。

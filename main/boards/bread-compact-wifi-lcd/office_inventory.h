@@ -2,6 +2,7 @@
 #define OFFICE_INVENTORY_H
 
 #include <expected>
+#include <cstdint>
 #include <span>
 #include <string>
 
@@ -10,7 +11,12 @@ namespace office_inventory {
 bool HasAddress();
 std::expected<std::string, std::string> Configure(std::string address, std::string model, bool clear);
 bool CanQuery();
-std::string Query(std::span<const char> pcm);
+struct Answer {
+    std::string text;
+    std::string speech_id;
+};
+Answer Query(std::span<const char> pcm);
+void PlayAnswer(const std::string& speech_id, uint32_t playback_generation);
 
 }  // namespace office_inventory
 

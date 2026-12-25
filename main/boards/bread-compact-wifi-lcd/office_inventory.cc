@@ -3,6 +3,8 @@
 
 #if CONFIG_ROBOT_OFFICE_USB
 
+#include "application.h"
+#include "audio_codec.h"
 #include "board.h"
 #include "mcp_server.h"
 #include "office_usb.h"
@@ -19,6 +21,7 @@
 #include <charconv>
 #include <mutex>
 #include <string_view>
+#include <strings.h>
 
 namespace office_inventory {
 namespace {
@@ -33,6 +36,7 @@ struct Profile {
 };
 
 std::mutex mutex;
+std::string pending_selection;
 
 bool Alnum(unsigned char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
@@ -106,27 +110,50 @@ std::string_view Field(const cJSON* object, const char* name) {
     return cJSON_IsString(field) ? field->valuestring : "";
 }
 
-std::expected<CJsonUniquePtr, std::string> Post(const Profile& profile, const char* path,
-                                              const char* content_type, std::span<const char> body) {
-    const auto url = profile.address + path;
+using HttpHandle = std::unique_ptr<std::remove_pointer_t<esp_http_client_handle_t>,
+                                      decltype(&esp_http_client_cleanup)>;
+
+HttpHandle OpenClient(const Profile& profile, const std::string& url,
+                      http_event_handle_cb on_event = nullptr, void* user_data = nullptr) {
     esp_http_client_config_t config{};
     config.url = url.c_str();
     config.method = HTTP_METHOD_POST;
     config.crt_bundle_attach = esp_crt_bundle_attach;
     config.disable_auto_redirect = true;
     config.timeout_ms = 16000;
-    const auto handle = esp_http_client_init(&config);
-    if (!handle) {
+    config.event_handler = on_event;
+    config.user_data = user_data;
+    HttpHandle http(esp_http_client_init(&config), esp_http_client_cleanup);
+    if (http) {
+        const auto authorization = "Bearer " + profile.credential;
+        esp_http_client_set_header(http.get(), "Authorization", authorization.c_str());
+    }
+    return http;
+}
+
+bool ValidId(std::string_view id) {
+    return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+}
+
+std::expected<CJsonUniquePtr, std::string> Post(const Profile& profile, const char* path,
+                                              const char* content_type, std::span<const char> body,
+                                              const std::string* selection = nullptr) {
+    const auto url = profile.address + path;
+    const auto http = OpenClient(profile, url);
+    if (!http) {
         return std::unexpected("无法启动企业 HTTPS 连接。");
     }
-    const std::unique_ptr<std::remove_pointer_t<esp_http_client_handle_t>,
-                          decltype(&esp_http_client_cleanup)> http(handle, esp_http_client_cleanup);
-    const auto authorization = "Bearer " + profile.credential;
-    esp_http_client_set_header(handle, "Authorization", authorization.c_str());
+    const auto handle = http.get();
     esp_http_client_set_header(handle, "Content-Type", content_type);
     esp_http_client_set_header(handle, "Accept", "application/json");
     if (!profile.model.empty()) {
         esp_http_client_set_header(handle, "X-Inventory-Model", profile.model.c_str());
+    }
+    if (selection) {
+        esp_http_client_set_header(handle, "X-Inventory-Dialog", "1");
+        if (ValidId(*selection)) {
+            esp_http_client_set_header(handle, "X-Inventory-Selection", selection->c_str());
+        }
     }
     if (esp_http_client_open(handle, body.size()) != ESP_OK) {
         return std::unexpected("企业 HTTPS 连接失败，请核对 Wi-Fi、证书和地址。");
@@ -203,6 +230,7 @@ std::expected<std::string, std::string> Configure(std::string address, std::stri
         Settings settings(kNamespace, true);
         if (clear) {
             settings.EraseKey("profile");
+            pending_selection.clear();
             return "已清除办公 Wi-Fi 地址。";
         }
         profile = ReadProfile();
@@ -221,6 +249,7 @@ std::expected<std::string, std::string> Configure(std::string address, std::stri
         if (!model.empty()) {
             profile.model = std::move(model);
         }
+        pending_selection.clear();
         settings.SetString("profile", profile.address + '\n' + profile.model + '\n' + profile.credential);
     }
     const auto uuid = Board::GetInstance().GetUuid();
@@ -261,29 +290,104 @@ bool CanQuery() {
     return WifiManager::GetInstance().IsConnected() && HasAddress();
 }
 
-std::string Query(std::span<const char> pcm) {
+Answer Query(std::span<const char> pcm) {
     if (!office_usb::EnterpriseEnabled()) {
-        return "家庭模式已关闭企业库存。";
+        return {"家庭模式已关闭企业库存。", {}};
+    }
+    Profile profile;
+    std::string selection;
+    {
+        std::lock_guard lock(mutex);
+        profile = ReadProfile();
+        selection = pending_selection;
+    }
+    if (profile.address.empty() || !WifiManager::GetInstance().IsConnected()) {
+        return {"办公 Wi-Fi 库存入口不可用，请检查设置。", {}};
+    }
+
+    const auto reply = Post(profile, "/api/office/inventory/voice", "application/octet-stream", pcm,
+                            &selection);
+    if (!reply) {
+        return {reply.error(), {}};
+    }
+    if (Field(reply->get(), "protocol_version") != "0.1.0-xiaozhi-office.draft.1") {
+        return {"办公库存响应版本不符。", {}};
+    }
+    const auto* root = reply->get();
+    const auto id = Field(cJSON_GetObjectItemCaseSensitive(root, "model_selection"), "id");
+    {
+        std::lock_guard lock(mutex);
+        pending_selection = ValidId(id) ? std::string(id) : std::string();
+    }
+    const auto transcript = Field(root, "transcript");
+    const auto answer = Field(root, "answer");
+    const auto speech_id = Field(root, "speech_id");
+    return {std::string(answer) + "\n识别：" + std::string(transcript),
+            ValidId(speech_id) ? std::string(speech_id) : std::string()};
+}
+
+void PlayAnswer(const std::string& speech_id, uint32_t playback_generation) {
+    auto& audio = Application::GetInstance().GetAudioService();
+    if (!ValidId(speech_id) || !office_usb::EnterpriseEnabled() ||
+        audio.PlaybackGeneration() != playback_generation) {
+        return;
     }
     Profile profile;
     {
         std::lock_guard lock(mutex);
         profile = ReadProfile();
     }
-    if (profile.address.empty() || !WifiManager::GetInstance().IsConnected()) {
-        return "办公 Wi-Fi 库存入口不可用，请检查设置。";
+    if (profile.address.empty() || Board::GetInstance().GetAudioCodec()->output_sample_rate() != 24000) {
+        return;
     }
 
-    const auto reply = Post(profile, "/api/office/inventory/voice", "application/octet-stream", pcm);
-    if (!reply) {
-        return reply.error();
+    bool pcm_reply = false;
+    const auto on_event = [](esp_http_client_event_t* event) {
+        if (event->event_id == HTTP_EVENT_ON_HEADER &&
+            strcasecmp(event->header_key, "X-Office-Speech-Version") == 0) {
+            *static_cast<bool*>(event->user_data) =
+                std::string_view(event->header_value) == "0.1.0-office-pcm.draft.1";
+        }
+        return ESP_OK;
+    };
+    const auto url = profile.address + "/api/office/inventory/speech";
+    const auto http = OpenClient(profile, url, on_event, &pcm_reply);
+    if (!http) {
+        return;
     }
-    if (Field(reply->get(), "protocol_version") != "0.1.0-xiaozhi-office.draft.1") {
-        return "办公库存响应版本不符。";
+    const auto handle = http.get();
+    esp_http_client_set_header(handle, "X-Inventory-Speech", speech_id.c_str());
+    if (esp_http_client_open(handle, 0) != ESP_OK) {
+        return;
     }
-    const auto transcript = Field(reply->get(), "transcript");
-    const auto answer = Field(reply->get(), "answer");
-    return std::string(answer) + "\n识别：" + std::string(transcript);
+    int64_t remaining = esp_http_client_fetch_headers(handle);
+    if (!pcm_reply || esp_http_client_get_status_code(handle) != 200 ||
+        remaining <= 0 || remaining > 30 * 24000 * 2 || remaining % 2 != 0) {
+        return;
+    }
+
+    const auto deadline = esp_timer_get_time() + 32'000'000;
+    while (remaining && office_usb::EnterpriseEnabled() && esp_timer_get_time() < deadline &&
+           audio.PlaybackGeneration() == playback_generation) {
+        const auto bytes = static_cast<size_t>(std::min<int64_t>(1920, remaining));
+        std::vector<int16_t> chunk(bytes / sizeof(int16_t));
+        auto* output = reinterpret_cast<char*>(chunk.data());
+        for (size_t filled = 0; filled < bytes;) {
+            const auto count = esp_http_client_read(handle, output + filled, bytes - filled);
+            if (count <= 0) {
+                return;
+            }
+            filled += count;
+        }
+        if (!audio.EnqueueLocalPcm(std::move(chunk), playback_generation)) {
+            return;
+        }
+        remaining -= bytes;
+    }
+    while (!audio.IsPlaybackIdle() && office_usb::EnterpriseEnabled() &&
+           audio.PlaybackGeneration() == playback_generation && esp_timer_get_time() < deadline) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
 }
 
 }  // namespace office_inventory
