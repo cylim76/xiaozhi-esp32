@@ -11,6 +11,7 @@
 #include "robot_weather.h"
 #include "settings.h"
 #include "text_chat_server.h"
+#include "office_usb.h"
 
 #include <esp_timer.h>
 #include <wifi_manager.h>
@@ -52,7 +53,7 @@ void RobotLcdDisplay::SetupUI() {
             auto& lcd = *static_cast<RobotLcdDisplay*>(context);
             using View = RobotMirror::View;
             const auto state = Application::GetInstance().GetDeviceState();
-            if (lcd.wifi_provisioning_panel_ || state == kDeviceStateWifiConfiguring ||
+            if (lcd.private_inventory_visible_ || lcd.wifi_provisioning_panel_ || state == kDeviceStateWifiConfiguring ||
                 state == kDeviceStateActivating ||
                 (!lv_obj_has_flag(lcd.notification_label_, LV_OBJ_FLAG_HIDDEN) &&
                  std::strncmp(lv_label_get_text(lcd.notification_label_), "Gateway code:", 13) ==
@@ -168,6 +169,7 @@ void RobotLcdDisplay::SetChatMessage(const char* role, const char* content) {
         return SpiLcdDisplay::SetChatMessage(role, content);
     DisplayLockGuard guard(this);
     if (guard) {
+        private_inventory_visible_ = role && std::strcmp(role, "office_inventory") == 0 && content && *content;
         panel_.Message(content);
         ApplyPanelColors();
     }
@@ -302,11 +304,14 @@ void RobotLcdDisplay::RefreshControls() {
             std::snprintf(date, sizeof(date), "%02d/%02d 周%s", local.tm_mon + 1, local.tm_mday,
                           days[local.tm_wday]);
         }
-        if (board.IsOfflineMode()) {
-            hint = "办公 USB · 短按 BOOT 录音";
-        } else if (c.muted_mic) {
+#if CONFIG_ROBOT_OFFICE_USB
+        if (office_usb::IsOfficeMode()) {
+            hint = "办公 · 短按 BOOT 查库存";
+        }
+#endif
+        if (hint.empty() && c.muted_mic) {
             hint = "麦克风已静音";
-        } else if (app.GetAudioService().IsWakeWordRunning()) {
+        } else if (hint.empty() && app.GetAudioService().IsWakeWordRunning()) {
             const auto words = app.GetAudioService().GetWakeWords();
             std::string unique;
             for (auto it = words.begin(); it != words.end(); ++it) {

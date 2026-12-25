@@ -21,6 +21,11 @@ class OfficeUsbTest(unittest.TestCase):
 
 int main() {
     using namespace office_usb;
+    static_assert(SelectRoute(false, true, true) == RecordingRoute::Disabled);
+    static_assert(SelectRoute(true, true, true) == RecordingRoute::Usb);
+    static_assert(SelectRoute(true, true, false) == RecordingRoute::Usb);
+    static_assert(SelectRoute(true, false, true) == RecordingRoute::Wifi);
+    static_assert(SelectRoute(true, false, false) == RecordingRoute::Disabled);
     constexpr uint64_t id = 0x52e328fa00000000ULL;
     char output[kMaxOutputLine + 1];
     auto hello = EncodeFrame(output, "hello", id, "{}");

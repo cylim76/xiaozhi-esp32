@@ -14,6 +14,18 @@ constexpr std::string_view kPrefix = "{\"protocol_version\":\"0.1.0-usb.draft.1\
 constexpr std::string_view kSeparator = "\",\"request_id\":\"";
 constexpr std::string_view kSuffix = "\",\"payload\":{}}";
 
+enum class RecordingRoute { Disabled, Usb, Wifi };
+
+constexpr RecordingRoute SelectRoute(bool office, bool bridge, bool wifi) {
+    if (!office) {
+        return RecordingRoute::Disabled;
+    }
+    if (bridge) {
+        return RecordingRoute::Usb;
+    }
+    return wifi ? RecordingRoute::Wifi : RecordingRoute::Disabled;
+}
+
 struct Frame {
     std::string_view type;
     uint64_t id;

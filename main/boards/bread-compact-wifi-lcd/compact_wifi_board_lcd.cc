@@ -286,9 +286,6 @@ private:
                  ROBOT_VOLUME_DOWN_GPIO, ROBOT_VOLUME_UP_GPIO, ROBOT_STOP_GPIO, ROBOT_MIC_MUTE_GPIO);
 #endif
         boot_button_.OnLongPress([this]() {
-            if (IsOfflineMode()) {
-                return;
-            }
             Application::GetInstance().Schedule([this]() {
                 const auto code = LightGatewayController::GetInstance().OpenConfigAuthorization();
                 GetDisplay()->ShowNotification("Gateway code: " + code, 20000);
@@ -296,8 +293,8 @@ private:
         });
         boot_button_.OnClick([this]() {
 #if CONFIG_ROBOT_OFFICE_USB
-            if (IsOfflineMode()) {
-                office_usb::ToggleRecording();
+            if (office_usb::IsOfficeMode()) {
+                Application::GetInstance().Schedule(office_usb::ToggleRecording);
                 return;
             }
 #endif
@@ -339,7 +336,9 @@ private:
                 return true;
             });
         LightGatewayController::GetInstance().RegisterTools();
+#if !CONFIG_ROBOT_OFFICE_USB
         home_inventory::RegisterTool();
+#endif
     }
 
 public:
@@ -356,14 +355,11 @@ public:
     }
 
 #if CONFIG_ROBOT_OFFICE_USB
-    bool IsOfflineMode() const override { return office_usb::IsOfficeMode(); }
-
     void StartNetwork() override {
-        if (IsOfflineMode()) {
+        if (office_usb::IsOfficeMode()) {
             office_usb::Start();
-        } else {
-            WifiBoard::StartNetwork();
         }
+        WifiBoard::StartNetwork();
     }
 #endif
 

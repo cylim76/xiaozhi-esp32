@@ -4,7 +4,7 @@
 
 核对日期 2026-12-24（Asia/Shanghai）。机器人源码为 2.6.0。LCD 快捷设置已合入 [5a8cb55](https://github.com/cylim76/xiaozhi-esp32/commit/5a8cb55)。
 
-- 四键中韩双语触控版新增[家庭／办公切换](SOFTWARE.md#家庭与办公模式)。办公不初始化 Wi-Fi，BOOT 控制录音并经原生 USB 向 Bridge `d641e72` 传送 PCM，协议为 `0.1.0-usb.draft.1`。ESP-IDF 6.1.1 构建通过，应用分区剩余 13%，合并镜像的应用、资源、分区表和 OTA 数据与构建结果一致。84 项构建工具测试和 USB 分帧宿主测试通过。使用合成普通话验证了 Bridge 本机识别和模拟库存回环。实体烧录、模式切换、USB 带宽和真人识别待现场验收。
+- 四键中韩双语触控版[家庭／办公切换](SOFTWARE.md#家庭与办公模式)保留两种模式的 Wi-Fi。家庭关闭企业查询，办公录音优先用 Bridge `d641e72` 的 USB，或经企业 HTTPS 查询，Server 对应 `1b03a14`。ESP-IDF 6.1.1 构建通过，应用分区剩余 13%，合并镜像检查通过。宿主测试覆盖 USB 分帧和双通道选择，网页 JavaScript 语法检查通过。回环 HTTPS 测试验证批准办公设备、Server 本机普通话识别和模拟垛位。实际烧录、拔插、Wi-Fi 准入和真人识别待验收。
 
 - LCD 面包板版新增[家庭模拟库存](SOFTWARE.md#家庭模拟库存)。设备网页填写一个 Server 地址后自动登记，后台处理开关和审批。C++ 宿主模拟通过地址保存、授权、模拟响应和地址切换检查，并与 Server 和 Chromium 做过回环联调。网页 JavaScript 语法检查和 29 项相关宿主回归通过。跨仓接口 `0.1.0-xiaozhi-home.draft.1` 对应 EnterpriseAI Server `7d67edf`。
 - `033c4d2` 使用锁定的 ESP-IDF `f055aa2`（6.1.1）编译 `bread-compact-wifi-lcd` 标准 ESP32-S3 变体通过，使用板型默认 `en-US`。链接确认库存工具与网页两条设置路由所用处理程序，应用分区剩余 20%。应用镜像 SHA-256 为 `774fa49d2177eeb352a11d4b31d310e3618a0c42528a84f8df2609a519900494`。家用实物板型、烧录与云端语音实机验收待确认。

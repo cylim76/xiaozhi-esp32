@@ -45,9 +45,9 @@ bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) con
             return to == kDeviceStateStarting;
 
         case kDeviceStateStarting:
-            // Offline boards can start directly in idle without network activation.
+            // Can go to wifi configuring or activating
             return to == kDeviceStateWifiConfiguring ||
-                   to == kDeviceStateActivating || to == kDeviceStateIdle;
+                   to == kDeviceStateActivating;
 
         case kDeviceStateWifiConfiguring:
             // Can go to activating (after wifi connected) or audio testing

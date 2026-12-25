@@ -10,6 +10,8 @@
 #include "cjson_utils.h"
 #include "display/display.h"
 #include "home_inventory.h"
+#include "office_inventory.h"
+#include "office_usb.h"
 #include "light_gateway_controller.h"
 #include "robot_clock_service.h"
 #include "robot_lcd_display.h"
@@ -293,7 +295,12 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     <span class="hint">最多 8 条，保存在机器人上。到点播放提示音并显示内容。仅在可信局域网使用，同网用户可访问提醒。</span>
   </div>
   <div id="inventoryPanel" class="gateway-grid" role="tabpanel" aria-labelledby="inventoryTab" hidden>
-    <label for="inventoryAddress">EnterpriseAI Server 地址</label><input id="inventoryAddress" type="url" maxlength="160" inputmode="url" autocapitalize="off" spellcheck="false">
+    <label>EnterpriseAI Server 地址<input id="inventoryAddress" type="url" maxlength="160" inputmode="url" autocapitalize="off" spellcheck="false" disabled></label>
+    <div id="officeInventoryFields" class="gateway-grid" hidden>
+      <label>当前型号（可选，留空沿用已保存的型号）<input id="inventoryModel" maxlength="64" autocapitalize="off" spellcheck="false"></label>
+      <label>设备验证码（长按小智 BOOT 查看）<input id="inventoryCode" type="password" maxlength="8" autocomplete="off"></label>
+      <label class="check"><input id="inventoryClear" type="checkbox">清除已保存的地址和型号</label>
+    </div>
     <div class="gateway-actions"><button id="inventorySave" type="button">连接</button></div>
     <div id="inventoryResult" class="gateway-result" role="status">请输入服务器地址。</div>
   </div>
@@ -537,28 +544,51 @@ const settingsTabs = Array.from(gateway.querySelectorAll('[role="tab"]'));
 const inventoryAddress = document.querySelector('#inventoryAddress');
 const inventorySave = document.querySelector('#inventorySave');
 const inventoryResult = document.querySelector('#inventoryResult');
+const inventoryModel = document.querySelector('#inventoryModel');
+const officeInventoryFields = document.querySelector('#officeInventoryFields');
+const inventoryCode = document.querySelector('#inventoryCode');
+const inventoryClear = document.querySelector('#inventoryClear');
+let inventoryEnabled = false;
+let officeInventory = false;
+function showInventorySettings(state) {
+    inventoryEnabled = state.enabled !== false;
+    officeInventory = state.office === true;
+    inventoryAddress.value = state.address || '';
+    inventoryAddress.disabled = inventoryModel.disabled = inventorySave.disabled = !inventoryEnabled;
+    officeInventoryFields.hidden = !officeInventory || !inventoryEnabled;
+    if (officeInventory) {
+        inventoryAddress.placeholder = state.configured ? '已保存地址，留空沿用' : 'https://企业服务器';
+        inventoryModel.value = inventoryCode.value = '';
+        inventoryClear.checked = false;
+    }
+    inventoryResult.textContent = state.message || (state.configured || state.address
+        ? '地址已保存。可在 Server 后台核对设备授权。'
+        : officeInventory ? '请输入企业 HTTPS 地址。' : '请输入服务器地址。');
+}
 async function loadInventoryAddress() {
     try {
         const state = await gatewayApi('/api/inventory/config', {headers:{'X-Robot-Screen':'1'}});
-        inventoryAddress.value = state.address;
-        inventoryResult.textContent = state.address ? '地址已保存。点击连接可检查设备授权。' : '请输入服务器地址。';
+        showInventorySettings(state);
     } catch (error) {
         inventoryResult.textContent = error.message;
     }
 }
 inventorySave.onclick = async () => {
+    if (!inventoryEnabled) return;
     inventorySave.disabled = true;
     inventoryResult.textContent = '正在连接…';
     try {
+        const payload = {address:inventoryAddress.value.trim()};
+        if (officeInventory) Object.assign(payload, {model_number:inventoryModel.value.trim(),
+            code:inventoryCode.value.trim(),clear:inventoryClear.checked});
         const state = await gatewayApi('/api/inventory/config', {method:'POST',
             headers:{'Content-Type':'application/json','X-Robot-Screen':'1'},
-            body:JSON.stringify({address:inventoryAddress.value.trim()})});
-        inventoryAddress.value = state.address;
-        inventoryResult.textContent = state.message;
+            body:JSON.stringify(payload)});
+        showInventorySettings(state);
     } catch (error) {
         inventoryResult.textContent = error.message;
     } finally {
-        inventorySave.disabled = false;
+        inventorySave.disabled = !inventoryEnabled;
     }
 };
 inventoryAddress.onkeydown = event => { if (event.key === 'Enter') inventorySave.click(); };
@@ -1750,8 +1780,19 @@ static esp_err_t InventoryConfigHandler(httpd_req_t* req) {
     if (!response) {
         return httpd_resp_send_500(req);
     }
+#if CONFIG_ROBOT_OFFICE_USB
+    const bool enabled = office_usb::EnterpriseEnabled();
+    cJSON_AddTrueToObject(response.get(), "office");
+    cJSON_AddBoolToObject(response.get(), "enabled", enabled);
+    if (!enabled && req->method == HTTP_POST) {
+        return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "家庭模式已关闭企业库存。");
+    }
+    if (!enabled) {
+        cJSON_AddStringToObject(response.get(), "message", "家庭模式已关闭企业库存。长按停止键切换。");
+    }
+#endif
     if (req->method == HTTP_POST) {
-        if (!req->content_len || req->content_len > 256) {
+        if (!req->content_len || req->content_len > 384) {
             return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "库存服务器地址格式无效。");
         }
         std::string body(req->content_len, '\0');
@@ -1767,13 +1808,32 @@ static esp_err_t InventoryConfigHandler(httpd_req_t* req) {
         if (!cJSON_IsString(address)) {
             return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请填写库存服务器地址。");
         }
+#if CONFIG_ROBOT_OFFICE_USB
+        const auto* model = cJSON_GetObjectItemCaseSensitive(input.get(), "model_number");
+        if (model != nullptr && !cJSON_IsString(model)) {
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "型号格式无效。");
+        }
+        const auto* code = cJSON_GetObjectItemCaseSensitive(input.get(), "code");
+        if (!cJSON_IsString(code) || std::strlen(code->valuestring) != 8 ||
+            !LightGatewayController::GetInstance().AuthorizeConfigUpdate(code->valuestring)) {
+            return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "请长按小智 BOOT，填写屏幕上的设备验证码。");
+        }
+        const auto result = office_inventory::Configure(TrimText(address->valuestring),
+            model ? TrimText(model->valuestring) : std::string(),
+            cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(input.get(), "clear")));
+#else
         const auto result = home_inventory::SaveAndConnect(TrimText(address->valuestring));
+#endif
         if (!result) {
             return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, result.error().c_str());
         }
         cJSON_AddStringToObject(response.get(), "message", result->c_str());
     }
+#if CONFIG_ROBOT_OFFICE_USB
+    cJSON_AddBoolToObject(response.get(), "configured", office_inventory::HasAddress());
+#else
     cJSON_AddStringToObject(response.get(), "address", home_inventory::ServerAddress().c_str());
+#endif
     const CJsonStringUniquePtr json(cJSON_PrintUnformatted(response.get()));
     if (!json) {
         return httpd_resp_send_500(req);

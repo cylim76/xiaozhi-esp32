@@ -4,6 +4,8 @@
 namespace office_usb {
 
 bool IsOfficeMode();
+bool EnterpriseEnabled();
+bool RecordingBusy();
 void ToggleMode();
 void Start();
 void ToggleRecording();
