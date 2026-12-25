@@ -4,7 +4,7 @@
 
 核对日期 2026-12-24（Asia/Shanghai）。机器人源码为 2.6.0。LCD 快捷设置已合入 [5a8cb55](https://github.com/cylim76/xiaozhi-esp32/commit/5a8cb55)。
 
-- [办公型号确认](SOFTWARE.md#家庭与办公模式)已完成四键中韩双语触控版的 ESP-IDF 6.1.1 构建和 USB 宿主检查。新版在办公 Wi-Fi 接收 Server 的 24 kHz 语音并从小智扬声器播放，USB 使用 Bridge `0.3.0-preview.5` 的电脑扬声器。待烧录并试听实体设备。
+- [办公型号确认](SOFTWARE.md#家庭与办公模式)已完成四键中韩双语触控版的 ESP-IDF 6.1.1 构建和 USB 宿主检查。办公 Wi-Fi 支持在设备网页保存私有入口的服务器证书指纹，按顺序接收 Server 的 24 kHz 播报分段。使用真实 Vosk 和 Piper 在本机回环验证了查型号、选择编号和播报多个垛位。USB 使用 Bridge `0.3.0-preview.5` 的电脑扬声器。待烧录并试听实体设备。
 
 - 四键中韩双语触控版[家庭／办公切换](SOFTWARE.md#家庭与办公模式)保留两种模式的 Wi-Fi。家庭关闭企业查询，办公录音优先用 Bridge `d641e72` 的 USB，或经企业 HTTPS 查询，Server 对应 `1b03a14`。ESP-IDF 6.1.1 构建通过，应用分区剩余 13%，合并镜像检查通过。宿主测试覆盖 USB 分帧和双通道选择，网页 JavaScript 语法检查通过。回环 HTTPS 测试验证批准办公设备、Server 本机普通话识别和模拟垛位。实际烧录、拔插、Wi-Fi 准入和真人识别待验收。
 

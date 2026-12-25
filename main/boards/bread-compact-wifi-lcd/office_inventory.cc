@@ -14,6 +14,9 @@
 #include <esp_http_client.h>
 #include <esp_random.h>
 #include <esp_timer.h>
+#include <mbedtls/ssl.h>
+#include <mbedtls/x509_crt.h>
+#include <psa/crypto.h>
 #include <wifi_manager.h>
 
 #include <algorithm>
@@ -28,15 +31,18 @@ namespace {
 
 constexpr char kNamespace[] = "office_inventory";
 constexpr size_t kMaxResponse = 12000;
+constexpr uint8_t kMaxSpeechParts = 10;
 
 struct Profile {
     std::string address;
     std::string model;
     std::string credential;
+    std::string pin;
 };
 
 std::mutex mutex;
 std::string pending_selection;
+thread_local const std::string* connecting_pin = nullptr;
 
 bool Alnum(unsigned char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
@@ -71,6 +77,40 @@ bool ValidModel(std::string_view model) {
         }));
 }
 
+bool ValidPin(std::string_view pin) {
+    return pin.size() == 64 && pin.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+}
+
+int VerifyPinnedLeaf(void* context, mbedtls_x509_crt* leaf, int depth, uint32_t* flags) {
+    if (depth != 0) {
+        return 0;
+    }
+    const auto* pin = static_cast<const std::string*>(context);
+    std::array<uint8_t, 32> digest{};
+    size_t length = 0;
+    if (!pin || !ValidPin(*pin) ||
+        psa_hash_compute(PSA_ALG_SHA_256, leaf->raw.p, leaf->raw.len, digest.data(), digest.size(), &length)
+            != PSA_SUCCESS || length != digest.size()) {
+        return MBEDTLS_ERR_X509_FATAL_ERROR;
+    }
+    constexpr std::string_view hex = "0123456789abcdef";
+    for (size_t i = 0; i < digest.size(); ++i) {
+        if ((*pin)[2 * i] != hex[digest[i] >> 4] || (*pin)[2 * i + 1] != hex[digest[i] & 0x0f]) {
+            return MBEDTLS_ERR_X509_FATAL_ERROR;
+        }
+    }
+    // The exact pinned server leaf is trusted. Retain every other TLS check.
+    *flags &= ~MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+    return 0;
+}
+
+esp_err_t AttachPinnedVerifier(void* conf) {
+    const auto result = esp_crt_bundle_attach(conf);
+    mbedtls_ssl_conf_verify(static_cast<mbedtls_ssl_config*>(conf), VerifyPinnedLeaf,
+                            const_cast<std::string*>(connecting_pin));
+    return result;
+}
+
 Profile ReadProfile() {
     const auto saved = Settings(kNamespace).GetString("profile");
     const auto first = saved.find('\n');
@@ -78,10 +118,12 @@ Profile ReadProfile() {
     if (second == std::string::npos) {
         return {};
     }
+    const auto third = saved.find('\n', second + 1);
     Profile profile{saved.substr(0, first), saved.substr(first + 1, second - first - 1),
-                    saved.substr(second + 1)};
+                    saved.substr(second + 1, third == std::string::npos ? third : third - second - 1),
+                    third == std::string::npos ? std::string() : saved.substr(third + 1)};
     if (!ValidAddress(profile.address) || !ValidModel(profile.model) ||
-        profile.credential.size() != 43 ||
+        (!profile.pin.empty() && !ValidPin(profile.pin)) || profile.credential.size() != 43 ||
         !std::all_of(profile.credential.begin(), profile.credential.end(), [](unsigned char c) {
             return Alnum(c) || c == '-' || c == '_';
         })) {
@@ -118,7 +160,7 @@ HttpHandle OpenClient(const Profile& profile, const std::string& url,
     esp_http_client_config_t config{};
     config.url = url.c_str();
     config.method = HTTP_METHOD_POST;
-    config.crt_bundle_attach = esp_crt_bundle_attach;
+    config.crt_bundle_attach = profile.pin.empty() ? esp_crt_bundle_attach : AttachPinnedVerifier;
     config.disable_auto_redirect = true;
     config.timeout_ms = 16000;
     config.event_handler = on_event;
@@ -129,6 +171,13 @@ HttpHandle OpenClient(const Profile& profile, const std::string& url,
         esp_http_client_set_header(http.get(), "Authorization", authorization.c_str());
     }
     return http;
+}
+
+esp_err_t OpenConnection(esp_http_client_handle_t http, const Profile& profile, size_t length) {
+    connecting_pin = &profile.pin;
+    const auto result = esp_http_client_open(http, length);
+    connecting_pin = nullptr;
+    return result;
 }
 
 bool ValidId(std::string_view id) {
@@ -155,7 +204,7 @@ std::expected<CJsonUniquePtr, std::string> Post(const Profile& profile, const ch
             esp_http_client_set_header(handle, "X-Inventory-Selection", selection->c_str());
         }
     }
-    if (esp_http_client_open(handle, body.size()) != ESP_OK) {
+    if (OpenConnection(handle, profile, body.size()) != ESP_OK) {
         return std::unexpected("企业 HTTPS 连接失败，请核对 Wi-Fi、证书和地址。");
     }
     for (size_t sent = 0; sent < body.size();) {
@@ -211,7 +260,7 @@ bool HasAddress() {
     return office_usb::EnterpriseEnabled() && !ReadProfile().address.empty();
 }
 
-std::expected<std::string, std::string> Configure(std::string address, std::string model, bool clear) {
+std::expected<std::string, std::string> Configure(std::string address, std::string model, std::string pin, bool clear) {
     if (!office_usb::EnterpriseEnabled()) {
         return std::unexpected("请先长按停止键切到办公模式。");
     }
@@ -220,6 +269,13 @@ std::expected<std::string, std::string> Configure(std::string address, std::stri
     }
     if ((!address.empty() && !ValidAddress(address)) || !ValidModel(model)) {
         return std::unexpected("请填写企业 HTTPS 地址及有效的型号。");
+    }
+    std::erase(pin, ':');
+    std::transform(pin.begin(), pin.end(), pin.begin(), [](unsigned char c) {
+        return c >= 'A' && c <= 'F' ? c - 'A' + 'a' : c;
+    });
+    if (!clear && !pin.empty() && !ValidPin(pin)) {
+        return std::unexpected("请填写更新脚本给出的服务器证书 SHA-256 指纹。");
     }
     Profile profile;
     {
@@ -241,7 +297,7 @@ std::expected<std::string, std::string> Configure(std::string address, std::stri
             return std::unexpected("请填写企业 HTTPS 地址。");
         }
         if (profile.address != address) {
-            profile = {std::move(address), "", NewCredential()};
+            profile = {std::move(address), "", NewCredential(), {}};
             if (profile.credential.empty()) {
                 return std::unexpected("无法生成办公设备凭据。");
             }
@@ -249,8 +305,11 @@ std::expected<std::string, std::string> Configure(std::string address, std::stri
         if (!model.empty()) {
             profile.model = std::move(model);
         }
+        if (!pin.empty()) {
+            profile.pin = std::move(pin);
+        }
         pending_selection.clear();
-        settings.SetString("profile", profile.address + '\n' + profile.model + '\n' + profile.credential);
+        settings.SetString("profile", profile.address + '\n' + profile.model + '\n' + profile.credential + '\n' + profile.pin);
     }
     const auto uuid = Board::GetInstance().GetUuid();
     const auto name = "小智 " + uuid.substr(uuid.size() > 8 ? uuid.size() - 8 : 0);
@@ -322,25 +381,16 @@ Answer Query(std::span<const char> pcm) {
     const auto transcript = Field(root, "transcript");
     const auto answer = Field(root, "answer");
     const auto speech_id = Field(root, "speech_id");
+    const auto* count = cJSON_GetObjectItemCaseSensitive(root, "speech_parts");
+    const int parts = cJSON_IsNumber(count) ? count->valueint : 1;
+    const bool speak = ValidId(speech_id) && parts >= 1 && parts <= kMaxSpeechParts;
     return {std::string(answer) + "\n识别：" + std::string(transcript),
-            ValidId(speech_id) ? std::string(speech_id) : std::string()};
+            speak ? std::string(speech_id) : std::string(), static_cast<uint8_t>(speak ? parts : 0)};
 }
 
-void PlayAnswer(const std::string& speech_id, uint32_t playback_generation) {
+static bool PlayPart(const Profile& profile, const std::string& speech_id, uint8_t part,
+                     uint32_t playback_generation) {
     auto& audio = Application::GetInstance().GetAudioService();
-    if (!ValidId(speech_id) || !office_usb::EnterpriseEnabled() ||
-        audio.PlaybackGeneration() != playback_generation) {
-        return;
-    }
-    Profile profile;
-    {
-        std::lock_guard lock(mutex);
-        profile = ReadProfile();
-    }
-    if (profile.address.empty() || Board::GetInstance().GetAudioCodec()->output_sample_rate() != 24000) {
-        return;
-    }
-
     bool pcm_reply = false;
     const auto on_event = [](esp_http_client_event_t* event) {
         if (event->event_id == HTTP_EVENT_ON_HEADER &&
@@ -353,17 +403,19 @@ void PlayAnswer(const std::string& speech_id, uint32_t playback_generation) {
     const auto url = profile.address + "/api/office/inventory/speech";
     const auto http = OpenClient(profile, url, on_event, &pcm_reply);
     if (!http) {
-        return;
+        return false;
     }
     const auto handle = http.get();
     esp_http_client_set_header(handle, "X-Inventory-Speech", speech_id.c_str());
-    if (esp_http_client_open(handle, 0) != ESP_OK) {
-        return;
+    const auto requested_part = std::to_string(part);
+    esp_http_client_set_header(handle, "X-Inventory-Speech-Part", requested_part.c_str());
+    if (OpenConnection(handle, profile, 0) != ESP_OK) {
+        return false;
     }
     int64_t remaining = esp_http_client_fetch_headers(handle);
     if (!pcm_reply || esp_http_client_get_status_code(handle) != 200 ||
         remaining <= 0 || remaining > 30 * 24000 * 2 || remaining % 2 != 0) {
-        return;
+        return false;
     }
 
     const auto deadline = esp_timer_get_time() + 32'000'000;
@@ -375,18 +427,38 @@ void PlayAnswer(const std::string& speech_id, uint32_t playback_generation) {
         for (size_t filled = 0; filled < bytes;) {
             const auto count = esp_http_client_read(handle, output + filled, bytes - filled);
             if (count <= 0) {
-                return;
+                return false;
             }
             filled += count;
         }
         if (!audio.EnqueueLocalPcm(std::move(chunk), playback_generation)) {
-            return;
+            return false;
         }
         remaining -= bytes;
     }
     while (!audio.IsPlaybackIdle() && office_usb::EnterpriseEnabled() &&
            audio.PlaybackGeneration() == playback_generation && esp_timer_get_time() < deadline) {
         vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    return remaining == 0 && audio.IsPlaybackIdle();
+}
+
+void PlayAnswer(const std::string& speech_id, uint32_t playback_generation, uint8_t parts) {
+    if (!ValidId(speech_id) || parts == 0 || parts > kMaxSpeechParts ||
+        Board::GetInstance().GetAudioCodec()->output_sample_rate() != 24000) {
+        return;
+    }
+    Profile profile;
+    {
+        std::lock_guard lock(mutex);
+        profile = ReadProfile();
+    }
+    auto& audio = Application::GetInstance().GetAudioService();
+    for (uint8_t part = 1; part <= parts && !profile.address.empty() && office_usb::EnterpriseEnabled() &&
+         audio.PlaybackGeneration() == playback_generation; ++part) {
+        if (!PlayPart(profile, speech_id, part, playback_generation)) {
+            break;
+        }
     }
 }
 

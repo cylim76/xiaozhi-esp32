@@ -298,8 +298,9 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     <label>EnterpriseAI Server 地址<input id="inventoryAddress" type="url" maxlength="160" inputmode="url" autocapitalize="off" spellcheck="false" disabled></label>
     <div id="officeInventoryFields" class="gateway-grid" hidden>
       <label>当前型号（可选，留空沿用已保存的型号）<input id="inventoryModel" maxlength="64" autocapitalize="off" spellcheck="false"></label>
+      <label>服务器证书指纹（KO5 更新时显示）<input id="inventoryPin" maxlength="95" autocapitalize="off" spellcheck="false" placeholder="SHA-256 指纹，留空沿用"></label>
       <label>设备验证码（长按小智 BOOT 查看）<input id="inventoryCode" type="password" maxlength="8" autocomplete="off"></label>
-      <label class="check"><input id="inventoryClear" type="checkbox">清除已保存的地址和型号</label>
+      <label class="check"><input id="inventoryClear" type="checkbox">清除已保存的地址、型号和证书</label>
     </div>
     <div class="gateway-actions"><button id="inventorySave" type="button">连接</button></div>
     <div id="inventoryResult" class="gateway-result" role="status">请输入服务器地址。</div>
@@ -545,6 +546,7 @@ const inventoryAddress = document.querySelector('#inventoryAddress');
 const inventorySave = document.querySelector('#inventorySave');
 const inventoryResult = document.querySelector('#inventoryResult');
 const inventoryModel = document.querySelector('#inventoryModel');
+const inventoryPin = document.querySelector('#inventoryPin');
 const officeInventoryFields = document.querySelector('#officeInventoryFields');
 const inventoryCode = document.querySelector('#inventoryCode');
 const inventoryClear = document.querySelector('#inventoryClear');
@@ -558,7 +560,7 @@ function showInventorySettings(state) {
     officeInventoryFields.hidden = !officeInventory || !inventoryEnabled;
     if (officeInventory) {
         inventoryAddress.placeholder = state.configured ? '已保存地址，留空沿用' : 'https://企业服务器';
-        inventoryModel.value = inventoryCode.value = '';
+        inventoryModel.value = inventoryCode.value = inventoryPin.value = '';
         inventoryClear.checked = false;
     }
     inventoryResult.textContent = state.message || (state.configured || state.address
@@ -580,7 +582,7 @@ inventorySave.onclick = async () => {
     try {
         const payload = {address:inventoryAddress.value.trim()};
         if (officeInventory) Object.assign(payload, {model_number:inventoryModel.value.trim(),
-            code:inventoryCode.value.trim(),clear:inventoryClear.checked});
+            cert_sha256:inventoryPin.value.trim(),code:inventoryCode.value.trim(),clear:inventoryClear.checked});
         const state = await gatewayApi('/api/inventory/config', {method:'POST',
             headers:{'Content-Type':'application/json','X-Robot-Screen':'1'},
             body:JSON.stringify(payload)});
@@ -1813,6 +1815,10 @@ static esp_err_t InventoryConfigHandler(httpd_req_t* req) {
         if (model != nullptr && !cJSON_IsString(model)) {
             return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "型号格式无效。");
         }
+        const auto* pin = cJSON_GetObjectItemCaseSensitive(input.get(), "cert_sha256");
+        if (pin != nullptr && !cJSON_IsString(pin)) {
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "证书指纹格式无效。");
+        }
         const auto* code = cJSON_GetObjectItemCaseSensitive(input.get(), "code");
         if (!cJSON_IsString(code) || std::strlen(code->valuestring) != 8 ||
             !LightGatewayController::GetInstance().AuthorizeConfigUpdate(code->valuestring)) {
@@ -1820,6 +1826,7 @@ static esp_err_t InventoryConfigHandler(httpd_req_t* req) {
         }
         const auto result = office_inventory::Configure(TrimText(address->valuestring),
             model ? TrimText(model->valuestring) : std::string(),
+            pin ? TrimText(pin->valuestring) : std::string(),
             cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(input.get(), "clear")));
 #else
         const auto result = home_inventory::SaveAndConnect(TrimText(address->valuestring));

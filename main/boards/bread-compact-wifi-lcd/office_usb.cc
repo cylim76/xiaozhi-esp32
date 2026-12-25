@@ -251,7 +251,7 @@ void Run(void*) {
                             display->ShowNotification("Wi-Fi 库存查询已返回");
                             display->SetChatMessage("office_inventory", text.c_str());
                         });
-                        office_inventory::PlayAnswer(result.speech_id, generation);
+                        office_inventory::PlayAnswer(result.speech_id, generation, result.speech_parts);
                     }
                     finish();
                 } else {

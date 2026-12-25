@@ -9,14 +9,15 @@
 namespace office_inventory {
 
 bool HasAddress();
-std::expected<std::string, std::string> Configure(std::string address, std::string model, bool clear);
+std::expected<std::string, std::string> Configure(std::string address, std::string model, std::string pin, bool clear);
 bool CanQuery();
 struct Answer {
     std::string text;
     std::string speech_id;
+    uint8_t speech_parts = 0;
 };
 Answer Query(std::span<const char> pcm);
-void PlayAnswer(const std::string& speech_id, uint32_t playback_generation);
+void PlayAnswer(const std::string& speech_id, uint32_t playback_generation, uint8_t parts);
 
 }  // namespace office_inventory
 
