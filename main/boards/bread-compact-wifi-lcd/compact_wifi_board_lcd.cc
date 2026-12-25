@@ -4,6 +4,7 @@
 #include "config.h"
 #include "led/single_led.h"
 #include "light_gateway_controller.h"
+#include "home_inventory.h"
 #include "mcp_server.h"
 #include "robot_clock_service.h"
 #include "robot_lcd_display.h"
@@ -319,6 +320,7 @@ private:
                 return true;
             });
         LightGatewayController::GetInstance().RegisterTools();
+        home_inventory::RegisterTool();
     }
 
 public:
