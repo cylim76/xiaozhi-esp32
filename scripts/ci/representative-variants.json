@@ -25,8 +25,8 @@
     },
     {
       "board": "bread-compact-wifi-lcd",
-      "name": "bread-compact-wifi-lcd",
-      "reason": "Widely used basic S3 LCD configuration"
+      "name": "bread-compact-wifi-lcd-zh-ko-wake-buttons-touch",
+      "reason": "ESP32-S3 robot with bilingual wake, four buttons and optional CST836U touch"
     },
     {
       "board": "nologo/xingzhi-cube-1.54tft-wifi",

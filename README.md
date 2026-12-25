@@ -4,9 +4,9 @@
 
 ## 本分支的开发入口
 
-本仓库维护小智 AI 机器人固件，常用开发目标为 `bread-compact-wifi-lcd`（ESP32-S3）。机器人负责语音、局域网网页聊天及云端智能体连接，通过局域网 API 与独立的 [lightctl-esp32 网关](https://github.com/cylim76/lightctl-esp32) 协作。
+本仓库维护小智 AI 机器人固件，只维护一款桌面机器人固件 **四键中韩双语触控版**（ESP32-S3 N16R8，ST7789 240×320 IPS）。机器人负责语音、局域网网页聊天及云端智能体连接，通过局域网 API 与独立的 [lightctl-esp32 网关](https://github.com/cylim76/lightctl-esp32) 协作。
 
-从 [当前状态](docs/STATUS.md)、[接手指南](docs/HANDOVER.md) 与 [文档索引](docs/INDEX.md) 开始。构建入口是 `python scripts/build.py bread-compact-wifi-lcd --name bread-compact-wifi-lcd`，先按 [开发说明](docs/DEVELOPMENT.md) 激活 ESP-IDF 6.x。固件下载与烧录见 [firmware](firmware/README.md)。
+从 [当前状态](docs/STATUS.md)、[接手指南](docs/HANDOVER.md) 与 [文档索引](docs/INDEX.md) 开始。构建入口是 `python scripts/build.py bread-compact-wifi-lcd --zip`，先按 [开发说明](docs/DEVELOPMENT.md) 激活 ESP-IDF 6.x。固件下载与烧录见 [firmware](firmware/README.md)。
 
 在 Ubuntu 24.04 的项目根目录运行 `bash deploy.sh --check` 做离线检查，`sudo bash deploy.sh` 一键部署 MCP 搜索，`sudo bash deploy.sh ko-wake` 部署本机韩语模型服务。详见[部署选择与配置](deploy_mcp_service/README.md)。[中文自定义唤醒词](docs/SOFTWARE.md#中文唤醒词切换)在机器人本地配置。
 
@@ -24,7 +24,7 @@ As a voice interaction entry, the XiaoZhi AI chatbot leverages the AI capabiliti
 
 ## Recent Updates
 
-- The project now requires ESP-IDF v6.0.1 or later. [ESP-IDF `release/v6.1`](https://github.com/espressif/esp-idf/tree/release/v6.1) is the recommended SDK branch. ESP-IDF 5.x is no longer supported. The current matrix contains 171 variants; ESP32-S31 builds require IDF 6.1 or later.
+- The project now requires ESP-IDF v6.0.1 or later. [ESP-IDF `release/v6.1`](https://github.com/espressif/esp-idf/tree/release/v6.1) is the recommended SDK branch. ESP-IDF 5.x is no longer supported. The upstream board catalog includes other hardware for reference; ESP32-S31 builds require IDF 6.1 or later.
 - MQTT and BluFi cryptographic code has migrated to PSA Crypto. IDF 6 component splits and third-party dependency compatibility have also been addressed.
 - Audio pipeline concurrency, MQTT/UDP packet validation, and release-matrix selection have been hardened.
 - ESP32-P4 Rev1 and Rev3 are both supported on IDF 6 with ESP-SR 2.4.7.
@@ -57,7 +57,7 @@ Breadboard demo:
 
 ![Breadboard Demo](docs/v1/wiring2.jpg)
 
-### Supports 138 Board Directories and 171 Release Variants (Partial List)
+### Other upstream boards (partial list, outside this robot release)
 
 - <a href="https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-shi-zhan-pai-esp32-s3-kai-fa-ban" target="_blank" title="LiChuang ESP32-S3 Development Board">LiChuang ESP32-S3 Development Board</a>
 - <a href="https://github.com/espressif/esp-box" target="_blank" title="Espressif ESP32-S3-BOX-3">Espressif ESP32-S3-BOX-3</a>

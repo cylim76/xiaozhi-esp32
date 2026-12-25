@@ -1,7 +1,7 @@
 name: Build Boards
 
 on:
-  # Manual runs exercise the full matrix, including CI-specific options.
+  # Manual runs always include the single LCD robot preset.
   workflow_dispatch:
   push:
     branches:

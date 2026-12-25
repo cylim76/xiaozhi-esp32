@@ -21,6 +21,7 @@ os.chdir(Path(__file__).resolve().parent.parent)
 
 _DEFAULT_IDF_VERSION = (6, 0, 2)
 _DEFAULT_LANGUAGE = "en-US"
+ROBOT_BOARD = "bread-compact-wifi-lcd"
 
 _LITE_WAKE_WORD_TARGETS = {"esp32c3", "esp32c5", "esp32c6"}
 _AFE_WAKE_WORD_TARGETS = {"esp32s3", "esp32p4", "esp32s31"}
@@ -1008,6 +1009,14 @@ def _collect_variants(
     return sorted(variants, key=lambda variant: (variant["board"], variant["name"]))
 
 
+def robot_variant(variants: list[dict[str, Any]]) -> dict[str, Any]:
+    """Require a single product preset for local packaging, CI and release."""
+    supported = [v for v in variants if v["board"] == ROBOT_BOARD]
+    if len(supported) != 1:
+        raise ValueError(f"Expected exactly one firmware for {ROBOT_BOARD}, found {len(supported)}")
+    return supported[0]
+
+
 _CI_REPRESENTATIVE_VARIANTS = Path("scripts/ci/representative-variants.json")
 
 
@@ -1055,9 +1064,9 @@ def _load_representative_variants(
 
 
 def _select_variants_for_changes(
-    variants: list[dict[str, Any]], changed_files: list[str]
+    variants: list[dict[str, Any]], changed_files: list[str], *, robot_only: bool = False
 ) -> list[dict[str, Any]]:
-    """Select representative builds plus every directly affected board variant.
+    """Select the product or, for upstream checks, all affected boards.
 
     Board ownership is resolved using the longest known board directory prefix,
     so nested paths such as waveshare/esp32-c6-touch-amoled-2.06 are preserved.
@@ -1069,6 +1078,8 @@ def _select_variants_for_changes(
         ".github/workflows/build.yml",
         "CMakeLists.txt",
         "scripts/build_default_assets.py",
+        "scripts/ko_wake_test.py",
+        "scripts/publish_firmware.py",
         "scripts/build.py",
         "scripts/gen_lang.py",
         "scripts/versions.py",
@@ -1098,6 +1109,11 @@ def _select_variants_for_changes(
             )
             if board is not None:
                 affected.add(board)
+
+    # The robot does not depend on other boards or their SDK requirements.
+    if robot_only:
+        robot = robot_variant(variants)
+        return [robot] if common_changed or ROBOT_BOARD in affected else []
 
     selected = _load_representative_variants(variants) if common_changed else []
     # An option-specific representative (e.g. Ethernet) does not replace the
@@ -1538,7 +1554,7 @@ def build_board(
         config_filename: config.json name (default: config.json)
         name_filter: build["name"] to compile
         create_zip: package merged-binary.bin under releases/ when true
-        language: optional locale such as zh-CN; defaults to en-US when omitted
+        language: optional locale such as zh-CN; defaults to the build locale or en-US
         wake_word: optional model/alias; otherwise selected from language and board support
         build_options: optional semantic, board-validated option values
     """
@@ -1615,7 +1631,7 @@ def build_board(
         build_option_sdkconfig: list[str] = []
         selected_build_options: Optional[dict[str, object]] = None
         selected_language, option = _language_sdkconfig_option(
-            _DEFAULT_LANGUAGE if language is None else language
+            build.get("default_language", _DEFAULT_LANGUAGE) if language is None else language
         )
         user_options.append(option)
         validation_symbols.append(
@@ -1708,6 +1724,8 @@ def build_board(
         for symbols, option_name in validation_symbols:
             _validate_configured_symbols(symbols, option_name)
         _validate_configured_options(build_option_sdkconfig, "--build-options-json")
+        if board_type == ROBOT_BOARD:
+            _validate_configured_options(build_sdkconfig_append, "robot preset")
 
         # build.name is the compatibility-sensitive OTA-reported board identity.
         _emit_build_stage("compiling")
@@ -1798,7 +1816,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         "--language",
         metavar="LOCALE",
         help=(
-            f"Firmware language locale (default: {_DEFAULT_LANGUAGE}), "
+            f"Firmware language locale (board default or {_DEFAULT_LANGUAGE}), "
             "for example zh-CN or en-US"
         ),
     )
@@ -1827,7 +1845,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser.add_argument(
         "--select-changed",
         action="store_true",
-        help="Read changed paths from stdin and output the affected variants as JSON",
+        help="Select the affected robot build from stdin paths (all: upstream board checks)",
     )
 
     cli_args = sys.argv[1:] if argv is None else argv
@@ -1838,7 +1856,7 @@ def main(argv: Optional[list[str]] = None) -> None:
 
     if args.select_changed:
         if (
-            args.board
+            args.board not in (None, "all")
             or args.list_boards
             or args.list_languages
             or args.list_wake_words
@@ -1852,7 +1870,9 @@ def main(argv: Optional[list[str]] = None) -> None:
             parser.error("--select-changed cannot be combined with build or list options")
         idf_version = _detect_idf_version_for_listing()
         variants = _collect_variants(config_filename=args.config, idf_version=idf_version)
-        selected = _select_variants_for_changes(variants, sys.stdin.read().splitlines())
+        selected = _select_variants_for_changes(
+            variants, sys.stdin.read().splitlines(), robot_only=args.board != "all"
+        )
         print(json.dumps(selected))
         return
 

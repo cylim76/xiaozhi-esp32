@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   prepare:
-    name: Validate release and select all variants
+    name: Validate release and select the LCD robot
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.prepare.outputs.version }}
@@ -41,7 +41,7 @@ jobs:
       - name: Test build and release tooling
         run: python3 -m unittest discover -s scripts/tests -v
 
-      - name: Prepare complete release manifest
+      - name: Prepare robot release manifest
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,7 +94,7 @@ jobs:
           overwrite: true
 
   release:
-    name: Verify every firmware and publish release
+    name: Verify robot firmware and publish release
     needs: [prepare, build]
     runs-on: ubuntu-latest
     permissions:

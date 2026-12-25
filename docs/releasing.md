@@ -1,60 +1,18 @@
-# Publishing firmware releases
+# 小智固件发布
 
-The **Release Firmware** workflow (`.github/workflows/release.yml`) is started
-manually. It builds every release variant supported by ESP-IDF 6.1 using
-`scripts/build.py <board> --name <variant> --zip`. It does not use the incremental
-CI selection or include CI-only option variants.
+## 平时编译
 
-The workflow uses `scripts/publish_firmware.py prepare` to generate the release
-manifest and `scripts/publish_firmware.py publish` to verify packages and upload
-the GitHub Release. The legacy `scripts/release.py` entry point forwards board
-build commands to `scripts/build.py` and prints a deprecation warning to stderr.
+在项目根目录激活 ESP-IDF 6.1，执行 `python scripts/build.py bread-compact-wifi-lcd --zip`。[唯一预设](../main/boards/bread-compact-wifi-lcd/config.json)为四键中韩双语触控版。板型名与具体固件名用途不同，OTA 使用原四键触控版标识。接线与升级前检查见[固件说明](../firmware/README.md)。
 
-The release version comes from `PROJECT_VER` in the root `CMakeLists.txt`.
-Update that value before publishing another version. The workflow fixes every
-checkout to the triggering commit and records the commit, SDK, board directories,
-and full variant list in `release-manifest.json`.
+- [Build Boards](../.github/workflows/build.yml) 只为本机器人生成临时测试件，保留 3 天。手动运行时也只构建这一版。
+- [Release Firmware](../.github/workflows/release.yml) 由人手动触发，使用相同预设。普通推送、合并和测试不会创建 Release。
+- 其他开发板仍在源码目录中。需要研究上游板型时，`python scripts/build.py --list-boards` 列出支持范围。ESP-IDF 6.1 下可将变更路径逐行传给 `python scripts/build.py all --select-changed` 检查上游矩阵，该选项不参与本仓库 Actions 或发布。
 
-## Running the workflow
+## 正式发布
 
-Merge the workflow into the default branch first so GitHub exposes its manual
-trigger. In **Actions → Release Firmware → Run workflow**, select the default
-branch and leave **Publish as the latest release** enabled to publish publicly.
-Disable it to build and upload an unpublished draft instead.
+1. 仅在取得本次发布授权并完成实机验收后操作。核对根目录 `CMakeLists.txt` 的 `PROJECT_VER`，已公开的同版本不能覆盖。
+2. 在 GitHub 的 Actions → Release Firmware → Run workflow 选择默认分支，核对分支最新提交。只准备草稿时，关闭 **Publish as the latest release**。勾选会公开发布。草稿也会上传文件。
+3. 工作流固定源码提交。准备阶段要求 LCD 机器人恰有一个预设，编译阶段使用 ESP-IDF 6.1。上传前校验 ZIP 成员、应用版本、芯片、项目名和 SDK。输出一个固件包 `v<版本>_bread-compact-wifi-lcd-zh-ko-wake-buttons-touch.zip`、`release-manifest.json` 和 `SHA256SUMS`。
+4. 工作流核对上传的附件名称、大小和 GitHub 提供的 SHA-256。完成后核对下载链接和校验值，再更新[固件说明](../firmware/README.md)。发布不修改 OTA 服务或对象存储。
 
-The equivalent commands are:
-
-```sh
-# Build all variants, upload all packages, and publish the latest release.
-gh workflow run release.yml --repo 78/xiaozhi-esp32 --ref main -f publish=true
-
-# Build all variants and leave the resulting release as a draft.
-gh workflow run release.yml --repo 78/xiaozhi-esp32 --ref main -f publish=false
-```
-
-Public releases require the default branch. The workflow uses only its built-in
-`GITHUB_TOKEN`; no personal access token or local ESP-IDF installation is needed.
-It publishes a GitHub Release, without modifying the OTA service or OSS storage.
-
-## What is uploaded
-
-Each variant produces `v<version>_<full_name>.zip`, containing one
-`merged-binary.bin`, matching the format used by v2.5.0. Two additional release
-attachments provide the complete variant manifest and `SHA256SUMS` for all ZIPs.
-Release notes combine the build information with GitHub-generated changes since
-the previous latest release.
-
-All matrix builds must succeed before the upload job runs. The upload job rejects
-missing or unexpected packages, unreadable ZIPs, unexpected archive members,
-wrong embedded application versions, wrong chip targets, and mismatched SDK
-versions. It verifies the uploaded attachment names, sizes, and available GitHub
-SHA-256 digests before marking the release public.
-
-A failed build leaves its successful artifacts available in the workflow run.
-Use **Re-run failed jobs** to continue. A failed upload leaves an unpublished draft;
-retrying can replace matching attachments only when the draft and tag refer to
-the same source commit. Published releases and tags pointing at other commits
-are rejected. Concurrent release runs are serialized.
-
-Successful compilation and package checks do not replace physical hardware
-validation. Test the relevant hardware before recommending a release for use.
+构建失败可重跑失败任务。上传失败时先确认草稿、标签与源提交一致。禁止移动已有标签或覆盖公开版本。脚本入口为 [publish_firmware.py](../scripts/publish_firmware.py)。

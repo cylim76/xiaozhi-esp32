@@ -14,23 +14,9 @@ python scripts\ko_wake_test.py web
 
 ## 构建和烧录
 
-在已激活 ESP-IDF 的命令行运行。原版和韩语测试版使用相同的 N16R8 和 ST7789 240×320 板型，各自生成独立烧录包。
+普通屏和触摸屏共用[四键中韩双语固件](DEVELOPMENT.md)。原有的 `original`、`korean`、`bilingual` 和 `bilingual-buttons` 参数已经移除。浏览器体验仍可用上面的 `web` 命令，固件里的韩语词在「设置 → 唤醒」管理。
 
-```bat
-python scripts\ko_wake_test.py build original
-python scripts\ko_wake_test.py build korean
-python scripts\ko_wake_test.py build bilingual
-```
-
-烧录包位于项目外层的 `firmware\ko-wake-test` 目录。选择其中一个版本和目标 COM 口，脚本会用该版本归档中的地址和文件烧录。
-
-```bat
-python scripts\ko_wake_test.py flash original COM14
-python scripts\ko_wake_test.py flash korean COM15
-python scripts\ko_wake_test.py flash bilingual COM14
-```
-
-韩语测试固件使用韩语设备界面，并在现有聊天服务上提供 `/ko-wake-test`。ESP32 由局域网 HTTP 直接打开时，浏览器可能限制麦克风。当前用本机 `localhost` 测试，或通过 HTTPS 访问该路由。韩语测试固件的物理唤醒仍用当前的板载引擎和词。
+需要 Windows 分段烧录时，在已激活 ESP-IDF 的项目根目录执行 `python scripts\ko_wake_test.py build`。已有本版完整编译结果时也可用 `python scripts\ko_wake_test.py pack`。两个命令都将同一固件的分段文件写入项目外层的 `firmware\ko-wake-test\bread-compact-wifi-lcd-zh-ko-wake-buttons-touch.zip`。核对接线、分区、备份及实际串口后，在本地电脑执行 `python scripts\ko_wake_test.py flash COM14`（替换示例串口）。分段包使用包内 `flash_args`，整包则参见[烧录指南](../firmware/README.md)。
 
 ## 中韩双语固件
 
@@ -44,11 +30,7 @@ python scripts\ko_wake_test.py flash bilingual COM14
 
 离线配网期间也能测试板载命中。在 115200 波特的串口里查看 `Offline wake word detected`。正常的语音和文字对话需要连到小智服务。
 
-## 四键测试固件
-
-```bat
-python scripts\ko_wake_test.py build bilingual-buttons
-```
+## 可选实体按键
 
 四个常开按钮各接一个 GPIO，另一端接 GND。固件启用内部上拉。按键配置适用于项目的 ST7789 240×320 接线。
 

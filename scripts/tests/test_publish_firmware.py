@@ -48,14 +48,15 @@ class ReleaseTests(unittest.TestCase):
             archive.writestr(member, image if image is not None else self.image())
         return path
 
-    def test_full_matrix_keeps_sdk_gated_variants_and_excludes_ci_options(self):
+    def test_release_matches_the_only_robot_firmware(self):
         manifest = release.create_manifest("2.5.2", "a" * 40, (6, 1, 0))
-        variants = manifest["variants"]
-        self.assertEqual(manifest["firmware_count"], len(variants))
-        self.assertEqual(manifest["board_count"], len({v["board"] for v in variants}))
-        self.assertIn("esp32s31", {v["target"] for v in variants})
-        self.assertTrue(all(not v["full_name"].endswith("-ci") for v in variants))
-        self.assertEqual(len({v["full_name"] for v in variants}), len(variants))
+        self.assertEqual(manifest["board_count"], 1)
+        self.assertEqual(manifest["firmware_count"], 1)
+        name = "bread-compact-wifi-lcd-zh-ko-wake-buttons-touch"
+        self.assertEqual(manifest["variants"], [{
+            "board": "bread-compact-wifi-lcd", "name": name,
+            "full_name": name, "target": "esp32s3",
+        }])
 
     def test_rejects_invalid_version_sha_and_sdk(self):
         for version, sha, sdk in (("2.5.2-rc1", "a" * 40, (6, 1, 0)),

@@ -10,20 +10,15 @@
 idf.py --version
 python scripts/build.py --list-boards
 python -m unittest discover -s scripts/tests -v
-python scripts/build.py bread-compact-wifi-lcd --name bread-compact-wifi-lcd
+python scripts/build.py bread-compact-wifi-lcd --zip
 ~~~
 
-脚本生成的 ZIP 和 merged image 见 [发布指南](releasing.md) 与 [固件说明](../firmware/README.md)。韩语实验和构建命令见 [韩语测试文档](korean-wake-test.md)。实际发布、OTA、串口监视与烧录参见 [DEPLOYMENT](DEPLOYMENT.md)。
+执行上述命令后，整包在 `releases/v<版本>_bread-compact-wifi-lcd-zh-ko-wake-buttons-touch.zip`。ZIP 和 merged image 见 [发布指南](releasing.md) 与 [固件说明](../firmware/README.md)。韩语实验和构建命令见 [韩语测试文档](korean-wake-test.md)。实际发布、OTA、串口监视与烧录参见 [DEPLOYMENT](DEPLOYMENT.md)。
 
-## LCD 快捷设置
+## 唯一的 LCD 机器人固件
 
-以下命令按硬件与唤醒需求选一条。原版和原四键双语版支持新界面与网页，无需占用触控引脚。后两条启用 [独立 I²C 触控](HARDWARE.md)，沿用现有板型和分区。检查实际 `sdkconfig` 中的 `CONFIG_ROBOT_I2C_TOUCH`、`CONFIG_ROBOT_CONTROL_BUTTONS` 和 `CONFIG_BILINGUAL_WAKE_WORD`。
+[板级配置](../main/boards/bread-compact-wifi-lcd/config.json)只登记 `bread-compact-wifi-lcd-zh-ko-wake-buttons-touch`。直接传入板目录即可，删除旧命令里的 `-c` 和 `--name` 及其参数。保留在用四键触控版的 OTA 名称、分区和引脚。普通版等其他旧标识的设备升级前要核对实际板型、分区和备份，不能假定跨标识 OTA 兼容。
 
-~~~sh
-python scripts/build.py bread-compact-wifi-lcd --language zh-CN --name bread-compact-wifi-lcd
-python scripts/build.py bread-compact-wifi-lcd --language zh-CN -c config.zh-ko-wake-test.json --name bread-compact-wifi-lcd-zh-ko-wake-buttons-test
-python scripts/build.py bread-compact-wifi-lcd --language zh-CN -c config.touch.json --name bread-compact-wifi-lcd-touch
-python scripts/build.py bread-compact-wifi-lcd --language zh-CN -c config.touch.json --name bread-compact-wifi-lcd-zh-ko-wake-buttons-touch
-~~~
-
-触控配置文件在 [config.touch.json](../main/boards/bread-compact-wifi-lcd/config.touch.json)。刷入时确保字库资源与应用匹配。仅更新应用且沿用旧资源可能仍显示旧字号。主机模拟及实机清单见 [测试](TESTING.md)。
+- 中文界面默认启用。网页「设置 → 唤醒」可选中文、韩语或两者。四键和触控属于可选硬件。普通屏按[硬件说明](HARDWARE.md)核对控制器、引脚和显示参数。无需为未接触控线的设备另编一版。
+- 编译时校验 `CONFIG_BILINGUAL_WAKE_WORD`、`CONFIG_ROBOT_CONTROL_BUTTONS`、`CONFIG_ROBOT_I2C_TOUCH` 等配置。应用与字库、语音资源需配套，旧资源可能导致字号或唤醒模型不匹配。
+- [Build Boards](../.github/workflows/build.yml) 在手动运行、通用固件或本板变化时最多生成一个固件。仅文档或仅其他板型变动跳过固件编译。上游板型仍可手动研究，`--list-boards` 展示源码目录可选项。测试及正式发布都使用同一个产品标识。

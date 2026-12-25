@@ -1,5 +1,7 @@
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -7,6 +9,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +29,38 @@ class CiSelectionTests(unittest.TestCase):
             path = Path(directory) / "representatives.json"
             path.write_text(json.dumps(manifest))
             return build._load_representative_variants(self.variants, path)
+
+    def test_robot_workflow_only_builds_the_single_product(self):
+        # Without IDF the CLI cannot resolve S31. It must still select our S3.
+        board = "bread-compact-wifi-lcd"
+        available = build._collect_variants(idf_version=(6, 0, 2))
+        robot = build.robot_variant(available)
+        self.assertEqual(robot["board"], board)
+        self.assertEqual(robot["name"], board + "-zh-ko-wake-buttons-touch")
+        for paths, expected in (
+            (["main/application.cc"], [robot]),
+            ([f"main/boards/{board}/config.h"], [robot]),
+            (["main/application.cc", "main/boards/otto-robot/config.h",
+              f"main/boards/{board}/config.json"], [robot]),
+            (["docs/STATUS.md"], []),
+            (["main/boards/otto-robot/config.h"], []),
+        ):
+            with (
+                self.subTest(paths=paths),
+                mock.patch.object(build, "_detect_idf_version_for_listing", return_value=(6, 0, 2)),
+                mock.patch.object(build, "_collect_variants", return_value=available),
+                mock.patch.object(build, "_load_representative_variants", side_effect=AssertionError),
+                mock.patch("sys.stdin", io.StringIO("\n".join(paths))),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+            ):
+                build.main(["--select-changed"])
+                self.assertEqual(json.loads(output.getvalue()), expected)
+
+    def test_robot_missing_or_ambiguous_preset_fails_closed(self):
+        robot = build.robot_variant(self.variants)
+        for variants in ([], [robot, robot]):
+            with self.assertRaisesRegex(ValueError, "exactly one firmware"):
+                build.robot_variant(variants)
 
     def test_reviewed_list_has_18_builds_and_all_chip_targets(self):
         selected = self.load_manifest(self.manifest)

@@ -394,11 +394,11 @@ python scripts/build.py my-custom-board \
 ```
 
 The project's Kconfig default language is English (`en-US`). `scripts/build.py`
-also selects English when `--language` is omitted, including when the previous
-build used another language. Pass `--language zh-CN` for Chinese, or another
+uses the preset's `default_language` when provided (the LCD robot uses `zh-CN`),
+falling back to English. An explicit `--language` takes precedence. Pass `--language zh-CN` for Chinese, or another
 locale listed under `main/assets/locales/`. This selects interface text and
 voice prompts. When `--wake-word` is omitted on a supported board, the script
-selects "你好小智" for `zh-CN` and `zh-TW`, and "Hi ESP" for every other language.
+uses the preset's `default_wake_words` when present. Otherwise it selects "你好小智" for `zh-CN` and `zh-TW`, and "Hi ESP" for every other language.
 Unsupported boards and variants with an explicit board opt-out remain disabled.
 
 `--wake-word` overrides the language-based default. It accepts an ESP-SR model

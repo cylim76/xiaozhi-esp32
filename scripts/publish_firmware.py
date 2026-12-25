@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare, verify, and publish the complete firmware release matrix."""
+"""Prepare, verify, and publish the robot firmware."""
 
 import argparse
 import hashlib
@@ -71,12 +71,9 @@ def create_manifest(version, source_sha, idf_version):
     if not re.fullmatch(r"[a-f0-9]{40}", source_sha):
         raise ValueError("Release source must be a complete commit SHA")
     if idf_version < (6, 1, 0):
-        raise ValueError("Full releases require ESP-IDF 6.1 or later")
-    variants = build._collect_variants(idf_version=idf_version)
-    if not variants or len(variants) > 256:
-        raise ValueError("Release matrix must contain between 1 and 256 variants")
-    matrix = [{key: v[key] for key in ("board", "name", "full_name", "target")}
-              for v in variants]
+        raise ValueError("Robot releases require ESP-IDF 6.1 or later")
+    robot = build.robot_variant(build._collect_variants(idf_version=idf_version))
+    matrix = [{key: robot[key] for key in ("board", "name", "full_name", "target")}]
     return {
         "schema_version": 1,
         "version": version,

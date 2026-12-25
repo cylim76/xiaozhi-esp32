@@ -1,11 +1,20 @@
 # 测试与证据
 
 - 主机：`python -m unittest discover -s scripts/tests -v`。改服务代码前阅读 [.github/workflows/test-mcp.yml](../.github/workflows/test-mcp.yml)，优先运行其离线测试，不运行部署脚本。
-- 固件：按 [开发命令](DEVELOPMENT.md) 构建目标板。CI 的 [Build Boards](../.github/workflows/build.yml) 依受影响范围选择变体；数量是板型配置/变体数量，同一芯片可有多个。
+- 固件：按 [开发命令](DEVELOPMENT.md) 构建目标板。CI 的 [Build Boards](../.github/workflows/build.yml) 只构建四键中韩双语触控版。仅修改文档或无关开发板时应跳过编译。
 - 已核对：[e6b43e7 的 CI](https://github.com/cylim76/xiaozhi-esp32/actions/runs/48761527576) 选择器成功，矩阵构建跳过；不把该次 CI 当作主板固件重编译。历史 `2e3462a` ESP32-S3 烧录包及哈希记录见 [固件说明](../firmware/README.md)。
 - 浏览器测试能验证页面表单、路由与状态流程。韩语浏览器转写和试说不代表实体板载麦克风、模型或 TLS 通过。
 - 本轮通过四项韩语模型服务单测、网页流程模拟及板上模板匹配台架测试，并完成目标固件编译和刷入校验。Windows 的全量主机测试记录有 11 项错误和 57 项跳过，涉及临时目录、Git 测试环境和宿主 C++ 编译器。参见 [当前状态](STATUS.md) 的实体结果。
 - 实体清单：无屏语音报码；热点弹窗和 QR；Wi‑Fi 错密、换网、满 10 条和重启；中文三次结果及切回默认；韩语/双语离线唤醒与 TLS；LCD 旋转后的文本和扫码；机器人调用兼容版本网关时的实际反馈。记录板型、固件 SHA、环境、结果。
+
+## 统一 LCD 机器人固件
+
+2026-12-25 在 Linux 使用 ESP-IDF 6.1.1、ESP32-S3、16 MB Flash，从 `python scripts/build.py bread-compact-wifi-lcd --zip` 编译。保留 `bread-compact-wifi-lcd-zh-ko-wake-buttons-touch`。默认中文、WakeNet 双词、中文 MultiNet、韩语模型、四键、触控和网页均纳入同一构建。
+
+- 主机单测 214 项通过。CTest 的面板、虚拟触控、天气和提醒 4 项通过。Chromium 网页模拟通过路由容量、中文唤醒词、虚拟屏、天气、提醒和布局 6 组检查。
+- 以当前变更路径和全仓文件列表分别运行 `python scripts/build.py --select-changed`，均选中同一个构建。单独传入文档路径时返回空列表。离线生成发布清单只含 1 项。旧命令参数和不匹配的分段包在调用烧录工具前被拒绝。
+- 全新构建及再次打包得到相同的合并镜像。应用 3,546,832 字节，最小应用分区余量 14%。核对整包成员、分段包 5 个区段、偏移和设备标识。此环境的 ESP-IDF 浅克隆将 `2df5b18c` 写入镜像，正式发布校验按预期拒绝缺少版本号的本地测试包。正式发布须使用能写入 6.1 系版本号的 SDK，保留原校验。
+- 未连接实物。现场先核对旧版设备 GPIO8–14、17 是否空闲，再用同一个包检查无按键、普通非触摸屏、触控未接及接齐四种情况。实际控制和触控映射按下方回归清单验证。
 
 ## 服务升级与恢复
 
@@ -57,7 +66,7 @@ CHROMIUM=/usr/bin/chromium node scripts/tests/robot_panel/web.cjs
 2. 开启自动，20:00 语音选夜间，次日 07:00 回日间。00:00 选日间，22:00 回夜间。重复跨天、重启、校时前设置和关闭自动的场景。
 3. 验证实机顶栏居中、进入待命后提示词常驻、日期、星期、时钟及两小时间隔预报同时显示。依次验证公网 IP 城市、手动城市、手机权限受限、重启、断网、恢复自动和关闭天气。网络不可用时保证语音主循环不被天气查询阻塞。
 
-此前 `5a8cb55` 的 Linux 主机测试 207 项通过。ESP-IDF 6.1.1、ESP32-S3、zh-CN、16 MB Flash 下完成以下构建，按 `flasher_args.json` 逐项比对合并镜像内的 5 个文件及偏移，三种均一致。
+下表仅保留当时的数据，旧名称不再是可选配置。此前 `5a8cb55` 的 Linux 主机测试 207 项通过。ESP-IDF 6.1.1、ESP32-S3、zh-CN、16 MB Flash 下完成以下构建，按 `flasher_args.json` 逐项比对合并镜像内的 5 个文件及偏移，三种均一致。
 
 | 构建 | 应用字节数 | 最小应用分区剩余 |
 |---|---:|---:|

@@ -4,6 +4,8 @@
 
 ## 本分支的开发入口
 
+本仓库统一使用**四键中韩双语触控版**。ESP32-S3 N16R8 搭配兼容的 ST7789 240×320 IPS 屏，普通屏和触摸屏共用一个包。没有触控线时用网页控制。激活 ESP-IDF 6.1 后执行 `python scripts/build.py bread-compact-wifi-lcd --zip`。详见[接线](docs/HARDWARE.md)和[烧录](firmware/README.md)。
+
 本分支的机器人功能、板型、与独立 Zigbee 网关的联动，以及跨设备开发方式见 [项目知识索引](docs/INDEX.md)。接手任务先看 [当前状态](docs/STATUS.md) 和 [接手指南](docs/HANDOVER.md)。
 
 ## 介绍
@@ -18,7 +20,7 @@
 
 ## 近期更新
 
-- 项目现在要求 ESP-IDF v6.0.1 或以上版本，推荐使用 [ESP-IDF `release/v6.1`](https://github.com/espressif/esp-idf/tree/release/v6.1) 分支。不再支持 ESP-IDF 5.x。当前矩阵包含 171 个变体，其中 ESP32-S31 变体需要 IDF 6.1 或以上版本。
+- 项目现在要求 ESP-IDF v6.0.1 或以上版本，推荐使用 [ESP-IDF `release/v6.1`](https://github.com/espressif/esp-idf/tree/release/v6.1) 分支。不再支持 ESP-IDF 5.x。上游目录中的 ESP32-S31 变体需要 IDF 6.1 或以上版本。
 - MQTT 和 BluFi 加密已迁移到 PSA Crypto，同时完成了 IDF 6 组件拆分及第三方依赖兼容处理。
 - 加固了音频流水线并发、MQTT/UDP 数据包校验和发布矩阵选择逻辑。
 - 使用 ESP-SR 2.4.7 时，ESP32-P4 Rev1 和 Rev3 均支持 IDF 6。
@@ -51,7 +53,7 @@
 
 ![面包板效果图](docs/v1/wiring2.jpg)
 
-### 支持 138 个板卡目录、171 个固件发布变体（仅展示部分）
+### 上游支持的其他板型（部分示例，保留源码，未纳入本项目发布）
 
 - <a href="https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-shi-zhan-pai-esp32-s3-kai-fa-ban" target="_blank" title="立创·实战派 ESP32-S3 开发板">立创·实战派 ESP32-S3 开发板</a>
 - <a href="https://github.com/espressif/esp-box" target="_blank" title="乐鑫 ESP32-S3-BOX-3">乐鑫 ESP32-S3-BOX-3</a>

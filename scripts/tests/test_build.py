@@ -1541,7 +1541,7 @@ class LanguageBuildTests(unittest.TestCase):
         ):
             yield prepare, configure, validate
 
-    def test_all_variants_default_to_english_and_accept_every_language(self):
+    def test_variant_language_defaults_and_explicit_overrides(self):
         with contextlib.redirect_stderr(io.StringIO()):
             variants = build._collect_variants(idf_version=(6, 1, 0))
         cmake = (ROOT / "main/CMakeLists.txt").read_text(encoding="utf-8")
@@ -1570,7 +1570,9 @@ class LanguageBuildTests(unittest.TestCase):
                         target, fragment, name, _ = configure.call_args.args
                         self.assertEqual(target, variant["target"])
                         self.assertEqual(name, variant["name"])
-                        expected = language_options["en-US" if language is None else language]
+                        robot = variant["board"] == "bread-compact-wifi-lcd"
+                        default = "zh-CN" if robot else "en-US"
+                        expected = language_options[default if language is None else language]
                         self.assertEqual(
                             [item for item in fragment if item.startswith("CONFIG_LANGUAGE_")],
                             [expected],
@@ -1585,7 +1587,7 @@ class LanguageBuildTests(unittest.TestCase):
                                 model = "WN9_NIHAOXIAOZHI_TTS" if chinese else "WN9_HIESP"
                             expected_models = (
                                 ["WN9_NIHAOXIAOZHI_TTS", "WN9_HIESP"]
-                                if name == "bread-compact-wifi-lcd"
+                                if robot
                                 else [model]
                             )
                             model_symbols = [f"CONFIG_SR_WN_{name}" for name in expected_models]
@@ -1600,6 +1602,29 @@ class LanguageBuildTests(unittest.TestCase):
                             self.assertEqual(models, [])
                             self.assertIn("CONFIG_WAKE_WORD_DISABLED=y", fragment)
                             validate.assert_any_call(["CONFIG_WAKE_WORD_DISABLED"], "--wake-word")
+
+    def test_lcd_robot_uses_one_complete_preset_without_cli_options(self):
+        board = "bread-compact-wifi-lcd"
+        directory = ROOT / "main/boards" / board
+        self.assertEqual(list(directory.glob("config*.json")), [directory / "config.json"])
+        with (
+            mock.patch.object(build, "_detect_idf_version", return_value=(6, 1, 0)),
+            self.mock_idf() as (_, configure, _),
+        ):
+            build.main([board])
+            configure.assert_called_once()
+            target, options, name, _ = configure.call_args.args
+            self.assertEqual(target, "esp32s3")
+            self.assertEqual(name, "bread-compact-wifi-lcd-zh-ko-wake-buttons-touch")
+            required = {
+                "CONFIG_LCD_ST7789_240X320=y", "CONFIG_LANGUAGE_ZH_CN=y",
+                "CONFIG_ROBOT_CONTROL_BUTTONS=y", "CONFIG_ROBOT_I2C_TOUCH=y",
+                "CONFIG_BILINGUAL_WAKE_WORD=y", "CONFIG_USE_AFE_WAKE_WORD=y",
+                "CONFIG_HTTPD_WS_SUPPORT=y", "CONFIG_SR_MN_CN_MULTINET7_QUANT=y",
+                "CONFIG_SR_WN_WN9_NIHAOXIAOZHI_TTS=y", "CONFIG_SR_WN_WN9_HIESP=y",
+            }
+            self.assertFalse(required.difference(options))
+            self.assertNotIn("CONFIG_KOREAN_WEB_WAKE_TEST=y", options)
 
     def test_cli_default_and_explicit_locale_use_the_real_build_pipeline(self):
         with (
@@ -1638,10 +1663,13 @@ class LanguageBuildTests(unittest.TestCase):
                 ("zh-TW", "wn9_jarvis_tts", "CONFIG_SR_WN_WN9_JARVIS_TTS=y"),
                 ("en-US", "disabled", None),
             ):
-                for board in ("bread-compact-wifi", "bread-compact-wifi-lcd"):
+                for board, name in (
+                    ("bread-compact-wifi", "bread-compact-wifi"),
+                    ("bread-compact-wifi-lcd", "bread-compact-wifi-lcd-zh-ko-wake-buttons-touch"),
+                ):
                     with self.subTest(board=board, language=language, wake_word=wake_word):
                         build.build_board(
-                            board, name_filter=board,
+                            board, name_filter=name,
                             language=language, wake_word=wake_word, idf_version=(6, 1, 0),
                         )
                         fragment = configure.call_args.args[1]
