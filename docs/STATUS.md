@@ -4,7 +4,8 @@
 
 核对日期 2026-12-24（Asia/Shanghai）。机器人源码为 2.6.0。LCD 快捷设置已合入 [5a8cb55](https://github.com/cylim76/xiaozhi-esp32/commit/5a8cb55)。
 
-- LCD 面包板版新增[家庭模拟库存](SOFTWARE.md#家庭模拟库存)。设备网页填写一个 Server 地址后自动登记，后台处理开关和审批。C++ 宿主模拟通过地址保存、授权、模拟响应和地址切换检查，网页 JavaScript 语法检查通过。跨仓接口 `0.1.0-xiaozhi-home.draft.1` 对应 EnterpriseAI Server `7d67edf`。固件构建与实机语音结果待记录。
+- LCD 面包板版新增[家庭模拟库存](SOFTWARE.md#家庭模拟库存)。设备网页填写一个 Server 地址后自动登记，后台处理开关和审批。C++ 宿主模拟通过地址保存、授权、模拟响应和地址切换检查，并与 Server 和 Chromium 做过回环联调。网页 JavaScript 语法检查和 29 项相关宿主回归通过。跨仓接口 `0.1.0-xiaozhi-home.draft.1` 对应 EnterpriseAI Server `7d67edf`。
+- `033c4d2` 使用锁定的 ESP-IDF `f055aa2`（6.1.1）编译 `bread-compact-wifi-lcd` 标准 ESP32-S3 变体通过，使用板型默认 `en-US`。链接确认库存工具与网页两条设置路由所用处理程序，应用分区剩余 20%。应用镜像 SHA-256 为 `774fa49d2177eeb352a11d4b31d310e3618a0c42528a84f8df2609a519900494`。家用实物板型、烧录与云端语音实机验收待确认。
 
 - [服务器升级](../deploy_mcp_service/README.md#已安装服务的升级与回滚)已支持检查、快进更新、加密快照、失败回滚和手动撤回。Linux 隔离验证通过，尚未在实际服务器验证 systemd 和小智云端重连。
 - 已验证[网页中文词切换](SOFTWARE.md#中文唤醒词切换)及取消试说恢复配置。项目根目录新增[一键部署入口](../deploy.sh)，复用现有搜索实例及韩语服务管理器。详见[部署说明](DEPLOYMENT.md)和[离线验证](TESTING.md)。未部署到线上服务器。
