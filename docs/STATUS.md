@@ -1,6 +1,6 @@
 # 当前状态
 
-- 小智 LCD 机器人统一使用[四键中韩双语触控版](DEVELOPMENT.md)。默认中文界面。实体按键与 CST836U 可不接，预留引脚见[硬件](HARDWARE.md)。[测试记录](TESTING.md)中其他版本名只用于追溯。ESP-IDF 6.1.1 编译、主机和界面模拟验证通过，新一轮硬件验证待做。
+- 小智 LCD 机器人统一使用[四键中韩双语触控版](DEVELOPMENT.md)。默认中文界面。实体按键与 CST836U 可不接，预留引脚见[硬件](HARDWARE.md)。[测试记录](TESTING.md)中其他版本名只用于追溯。[7abb5ba 的 CI](https://github.com/cylim76/xiaozhi-esp32/actions/runs/51733109483) 仅生成 1 个固件，下载校验、主机和界面模拟均通过，新一轮硬件验证待做。
 - [Build Boards](../.github/workflows/build.yml) 新上传的测试固件保留 3 天。需要长期回退的版本请及时另存。GitHub Releases 的固件和编译缓存不受此设置影响。
 
 核对日期 2026-12-25（Asia/Shanghai）。机器人源码为 2.6.0。LCD 快捷设置已合入 [5a8cb55](https://github.com/cylim76/xiaozhi-esp32/commit/5a8cb55)。
