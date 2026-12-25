@@ -7,6 +7,14 @@
 - 本轮通过四项韩语模型服务单测、网页流程模拟及板上模板匹配台架测试，并完成目标固件编译和刷入校验。Windows 的全量主机测试记录有 11 项错误和 57 项跳过，涉及临时目录、Git 测试环境和宿主 C++ 编译器。参见 [当前状态](STATUS.md) 的实体结果。
 - 实体清单：无屏语音报码；热点弹窗和 QR；Wi‑Fi 错密、换网、满 10 条和重启；中文三次结果及切回默认；韩语/双语离线唤醒与 TLS；LCD 旋转后的文本和扫码；机器人调用兼容版本网关时的实际反馈。记录板型、固件 SHA、环境、结果。
 
+## 家庭与办公模式
+
+先运行 `python -m unittest discover -s scripts/tests -p test_office_usb.py -v`，再按四键中韩双语触控配置编译。Bridge 检查覆盖握手、会话匹配、重复录音号、PCM 字节、丢帧和断线清理。
+
+1. 先验证家庭 Wi-Fi 聊天和天气，长按「停止」确认重启到办公模式。观察办公设备在现场网络没有 Wi-Fi 连接。用原生 USB 口连接 Windows，核对 COM 口和 Bridge 握手。
+2. 短按 BOOT 录制「这个型号在哪里」，Bridge 当前型号填 `DEMO-100`。结束录音后核对识别稿，按 Enter 核对 A3 和 B2 的垛位。
+3. 录音途中拔线，确认没有半段识别或库存请求。插回原 COM 口后重录，检查 12 秒上限。长按「停止」回家庭，确认原 Wi-Fi 和聊天天气可用。
+
 ## 服务升级与恢复
 
 2026-12-24 在 Linux、Python 3.12.14 上执行 `bash deploy.sh --check` 和 `python3 -B -m unittest discover -s deploy_mcp_service -v`，30 项服务测试通过。使用临时 Git 仓库验证快进和拒绝覆盖，模拟 sudo、systemd、软件包安装及小智重连。测试覆盖双服务切换、已停用实例、回滚重试、目录切换中断、备份损坏和新增配对保留。实际执行 GnuPG 加解密、SQLite WAL 备份和回环 HTTP/HTTPS 健康检查。CI 中非 root 的同步测试及 GnuPG、OpenSSL 用例取决于运行身份和工具可用性。

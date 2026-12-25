@@ -302,7 +302,9 @@ void RobotLcdDisplay::RefreshControls() {
             std::snprintf(date, sizeof(date), "%02d/%02d 周%s", local.tm_mon + 1, local.tm_mday,
                           days[local.tm_wday]);
         }
-        if (c.muted_mic) {
+        if (board.IsOfflineMode()) {
+            hint = "办公 USB · 短按 BOOT 录音";
+        } else if (c.muted_mic) {
             hint = "麦克风已静音";
         } else if (app.GetAudioService().IsWakeWordRunning()) {
             const auto words = app.GetAudioService().GetWakeWords();

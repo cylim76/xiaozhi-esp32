@@ -115,7 +115,7 @@ public:
     // Stop notification/music, speech and the active conversation. When enter_standby is true,
     // also disable the microphone and wake-word detector until the user resumes them.
     void StopCurrentPlayback(bool enter_standby = false);
-    bool IsMicrophoneStandby() const { return microphone_standby_.load(); }
+    bool IsMicrophoneStandby() const { return offline_mode_ || microphone_standby_.load(); }
     void BeginCriticalAction() { critical_action_count_.fetch_add(1); }
     void EndCriticalAction() { critical_action_count_.fetch_sub(1); }
     bool IsCriticalActionActive() const { return critical_action_count_.load() > 0; }
@@ -169,6 +169,7 @@ private:
     WakeReply wake_reply_ = WakeReply::None;
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening
     bool text_input_active_ = false;  // Text request is waiting for a reply; keep microphone disabled
+    std::atomic<bool> offline_mode_{false};
     std::atomic<bool> microphone_standby_{false};
     std::atomic<unsigned> critical_action_count_{0};
     int clock_ticks_ = 0;

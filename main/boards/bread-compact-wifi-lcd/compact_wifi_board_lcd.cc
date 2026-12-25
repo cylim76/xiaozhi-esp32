@@ -6,6 +6,7 @@
 #include "light_gateway_controller.h"
 #include "home_inventory.h"
 #include "mcp_server.h"
+#include "office_usb.h"
 #include "robot_clock_service.h"
 #include "robot_lcd_display.h"
 #include "settings.h"
@@ -191,7 +192,11 @@ private:
 #ifdef CONFIG_ROBOT_CONTROL_BUTTONS
     Button volume_down_{ROBOT_VOLUME_DOWN_GPIO, false, 900};
     Button volume_up_{ROBOT_VOLUME_UP_GPIO};
+#if CONFIG_ROBOT_OFFICE_USB
+    Button stop_button_{ROBOT_STOP_GPIO, false, 2000};
+#else
     Button stop_button_{ROBOT_STOP_GPIO};
+#endif
     Button mic_mute_button_{ROBOT_MIC_MUTE_GPIO};
     bool volume_down_long_ = false;
 #endif
@@ -272,16 +277,30 @@ private:
         volume_up_.OnPressDown([]() { TextChatServer::GetInstance().HandleVolumeButton(5); });
         stop_button_.OnClick([]() { TextChatServer::GetInstance().HandleStopButton(); });
         mic_mute_button_.OnClick([]() { TextChatServer::GetInstance().HandleMicMuteButton(); });
+#if CONFIG_ROBOT_OFFICE_USB
+        stop_button_.OnLongPress([]() {
+            Application::GetInstance().Schedule(office_usb::ToggleMode);
+        });
+#endif
         ESP_LOGI(TAG, "Four control buttons enabled: volume-=%d volume+=%d stop=%d mic=%d",
                  ROBOT_VOLUME_DOWN_GPIO, ROBOT_VOLUME_UP_GPIO, ROBOT_STOP_GPIO, ROBOT_MIC_MUTE_GPIO);
 #endif
         boot_button_.OnLongPress([this]() {
+            if (IsOfflineMode()) {
+                return;
+            }
             Application::GetInstance().Schedule([this]() {
                 const auto code = LightGatewayController::GetInstance().OpenConfigAuthorization();
                 GetDisplay()->ShowNotification("Gateway code: " + code, 20000);
             });
         });
         boot_button_.OnClick([this]() {
+#if CONFIG_ROBOT_OFFICE_USB
+            if (IsOfflineMode()) {
+                office_usb::ToggleRecording();
+                return;
+            }
+#endif
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
                 EnterWifiConfigMode();
@@ -335,6 +354,18 @@ public:
         }
         
     }
+
+#if CONFIG_ROBOT_OFFICE_USB
+    bool IsOfflineMode() const override { return office_usb::IsOfficeMode(); }
+
+    void StartNetwork() override {
+        if (IsOfflineMode()) {
+            office_usb::Start();
+        } else {
+            WifiBoard::StartNetwork();
+        }
+    }
+#endif
 
     virtual Led* GetLed() override {
         static SingleLed led(BUILTIN_LED_GPIO);

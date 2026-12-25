@@ -72,6 +72,7 @@ bool Application::SetDeviceState(DeviceState state) { return state_machine_.Tran
 
 void Application::Initialize() {
     auto& board = Board::GetInstance();
+    offline_mode_ = board.IsOfflineMode();
     SetDeviceState(kDeviceStateStarting);
 
     // Setup the display
@@ -192,8 +193,10 @@ void Application::Initialize() {
         }
     });
 
-    // Start network asynchronously
     board.StartNetwork();
+    if (offline_mode_) {
+        SetDeviceState(kDeviceStateIdle);
+    }
 
     // Update the status bar immediately to show the network state
     display->UpdateStatusBar(true);
@@ -849,7 +852,7 @@ void Application::SetMicrophoneStandby(bool standby) {
             }
             SetDeviceState(kDeviceStateIdle);
         }
-    } else if (GetDeviceState() == kDeviceStateIdle) {
+    } else if (GetDeviceState() == kDeviceStateIdle && !offline_mode_) {
         audio_service_.EnableWakeWordDetection(true);
     }
     ESP_LOGI(TAG, "Microphone standby: %s", standby ? "on" : "off");

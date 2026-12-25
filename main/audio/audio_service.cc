@@ -126,7 +126,7 @@ void AudioService::Start() {
     service_stopped_.store(false);
     xEventGroupClearBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING | AS_EVENT_WAKE_WORD_RUNNING |
                                            AS_EVENT_AUDIO_PROCESSOR_RUNNING |
-                                           AS_EVENT_AUDIO_INPUT_STOP_REQUEST);
+                                           AS_EVENT_AUDIO_INPUT_STOP_REQUEST | AS_EVENT_LOCAL_CAPTURE_RUNNING);
 
     esp_timer_start_periodic(audio_power_timer_, 1000000);
 
@@ -250,7 +250,9 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
 void AudioService::AudioInputTask() {
     constexpr EventBits_t kAudioInputActiveBits = AS_EVENT_AUDIO_TESTING_RUNNING |
                                                   AS_EVENT_WAKE_WORD_RUNNING |
-                                                  AS_EVENT_AUDIO_PROCESSOR_RUNNING;
+                                                  AS_EVENT_AUDIO_PROCESSOR_RUNNING |
+                                                  AS_EVENT_LOCAL_CAPTURE_RUNNING;
+    std::vector<int16_t> local_capture;
 
     while (true) {
         EventBits_t bits = xEventGroupWaitBits(
@@ -284,6 +286,23 @@ void AudioService::AudioInputTask() {
         if (audio_input_need_warmup_.exchange(false)) {
             vTaskDelay(pdMS_TO_TICKS(120));
             continue;
+        }
+
+        if (bits & AS_EVENT_LOCAL_CAPTURE_RUNNING) {
+            constexpr int kLocalSamples = 320;
+            if (ReadAudioData(local_capture, 16000, kLocalSamples)) {
+                if (codec_->input_channels() == 2) {
+                    for (size_t i = 0; i < local_capture.size() / 2; ++i) {
+                        local_capture[i] = local_capture[i * 2];
+                    }
+                    local_capture.resize(local_capture.size() / 2);
+                }
+                if ((xEventGroupGetBits(event_group_) & AS_EVENT_LOCAL_CAPTURE_RUNNING) &&
+                    local_capture_sink_) {
+                    local_capture_sink_(local_capture);
+                }
+                continue;
+            }
         }
 
         /* Used for audio testing in NetworkConfiguring mode by clicking the BOOT button */
@@ -781,6 +800,15 @@ void AudioService::EnableVoiceProcessing(bool enable) {
             audio_engine_->EnableVoiceProcessing(false);
         }
         xEventGroupClearBits(event_group_, AS_EVENT_AUDIO_PROCESSOR_RUNNING);
+    }
+}
+
+void AudioService::EnableLocalCapture(bool enable) {
+    if (enable) {
+        xEventGroupSetBits(event_group_, AS_EVENT_LOCAL_CAPTURE_RUNNING);
+    } else {
+        xEventGroupClearBits(event_group_, AS_EVENT_LOCAL_CAPTURE_RUNNING);
+        xEventGroupSetBits(event_group_, AS_EVENT_AUDIO_INPUT_STOP_REQUEST);
     }
 }
 

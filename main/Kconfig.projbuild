@@ -1017,6 +1017,14 @@ config ROBOT_CONTROL_BUTTONS
     help
         Enable the external volume, stop, and microphone buttons in the four-button variant.
 
+config ROBOT_OFFICE_USB
+    bool "Home Wi-Fi and office USB mode switch"
+    depends on IDF_TARGET_ESP32S3 && ROBOT_CONTROL_BUTTONS && ESP_CONSOLE_SECONDARY_NONE && !ESP_CONSOLE_USB_SERIAL_JTAG
+    default n
+    help
+        Long-press Stop to change mode. Office mode uses native USB Serial/JTAG
+        for a local Bridge and leaves Wi-Fi off.
+
 config USE_MULTILINE_CHAT_MESSAGE
     bool "Use multiline chat message display (default mode only)"
     depends on USE_DEFAULT_MESSAGE_STYLE
