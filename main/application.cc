@@ -192,7 +192,6 @@ void Application::Initialize() {
         }
     });
 
-    // Start network asynchronously
     board.StartNetwork();
 
     // Update the status bar immediately to show the network state
@@ -849,7 +848,7 @@ void Application::SetMicrophoneStandby(bool standby) {
             }
             SetDeviceState(kDeviceStateIdle);
         }
-    } else if (GetDeviceState() == kDeviceStateIdle) {
+    } else if (GetDeviceState() == kDeviceStateIdle && !local_recording_) {
         audio_service_.EnableWakeWordDetection(true);
     }
     ESP_LOGI(TAG, "Microphone standby: %s", standby ? "on" : "off");
@@ -903,7 +902,30 @@ void Application::SendTextInput(std::string text) {
     Schedule([this, text = std::move(text)]() mutable { BeginTextInput(std::move(text)); });
 }
 
+bool Application::BeginLocalRecording() {
+    const auto state = GetDeviceState();
+    if (IsCriticalActionActive() || local_recording_ || microphone_standby_ ||
+        (state != kDeviceStateIdle && state != kDeviceStateStarting &&
+         state != kDeviceStateWifiConfiguring)) {
+        return false;
+    }
+    local_recording_ = true;
+    StopCurrentPlayback(false);
+    audio_service_.EnableWakeWordDetection(false);
+    return true;
+}
+
+void Application::EndLocalRecording() {
+    if (local_recording_.exchange(false) && !IsMicrophoneStandby() &&
+        GetDeviceState() == kDeviceStateIdle && protocol_) {
+        audio_service_.EnableWakeWordDetection(true);
+    }
+}
+
 void Application::BeginTextInput(std::string text) {
+    if (local_recording_) {
+        return;
+    }
     if (!protocol_ || text.empty()) {
         return;
     }
@@ -986,6 +1008,9 @@ void Application::ContinueTextInput(std::string text) {
 }
 
 void Application::HandleToggleChatEvent() {
+    if (local_recording_) {
+        return;
+    }
     auto state = GetDeviceState();
 
     if (state == kDeviceStateNotifying) {
@@ -1050,6 +1075,9 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
 }
 
 void Application::HandleStartListeningEvent() {
+    if (local_recording_) {
+        return;
+    }
     auto state = GetDeviceState();
 
     if (state == kDeviceStateNotifying) {
@@ -1166,6 +1194,9 @@ void Application::HandleWakeWordDetectedEvent() {
 }
 
 void Application::BeginWakeWordInvoke(const std::string& wake_word) {
+    if (local_recording_) {
+        return;
+    }
     // Must run in the main task with the device in idle state
 #ifdef CONFIG_BILINGUAL_WAKE_WORD
     // No wake-word audio is sent to the server for Korean wake words.

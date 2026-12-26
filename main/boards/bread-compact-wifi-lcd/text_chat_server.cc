@@ -7,7 +7,11 @@
 #include "audio/wake_word_settings.h"
 #include "audio_codec.h"
 #include "board.h"
+#include "cjson_utils.h"
 #include "display/display.h"
+#include "home_inventory.h"
+#include "office_inventory.h"
+#include "office_usb.h"
 #include "light_gateway_controller.h"
 #include "robot_clock_service.h"
 #include "robot_lcd_display.h"
@@ -122,6 +126,7 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     <button id="wakeTab" class="secondary" type="button" role="tab" aria-controls="wakePanel" aria-selected="false" tabindex="-1">唤醒</button>
     <button id="displayTab" class="secondary" type="button" role="tab" aria-controls="displayPanel" aria-selected="false" tabindex="-1">显示</button>
     <button id="clockTab" class="secondary" type="button" role="tab" aria-controls="clockPanel" aria-selected="false" tabindex="-1">报时与提醒</button>
+    <button id="inventoryTab" class="secondary" type="button" role="tab" aria-controls="inventoryPanel" aria-selected="false" tabindex="-1">库存</button>
     <button id="zigbeeTab" class="secondary" type="button" role="tab" aria-controls="zigbeePanel" aria-selected="false" tabindex="-1">Zigbee 网关</button>
   </div>
   <div id="volumePanel" class="gateway-grid" role="tabpanel" aria-labelledby="volumeTab"><div class="volume-row"><input id="volumeSlider" type="range" min="0" max="100" step="1" value="70" aria-label="扬声器音量" disabled><span id="volumeValue" class="volume-value">70%</span></div><div class="hint">0% 等同静音；调到大于 0% 会自动解除静音。</div>
@@ -288,6 +293,17 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     <div id="agendaNote" class="hint" role="status"></div>
     <div id="agendaList"></div>
     <span class="hint">最多 8 条，保存在机器人上。到点播放提示音并显示内容。仅在可信局域网使用，同网用户可访问提醒。</span>
+  </div>
+  <div id="inventoryPanel" class="gateway-grid" role="tabpanel" aria-labelledby="inventoryTab" hidden>
+    <label>EnterpriseAI Server 地址<input id="inventoryAddress" type="url" maxlength="160" inputmode="url" autocapitalize="off" spellcheck="false" disabled></label>
+    <div id="officeInventoryFields" class="gateway-grid" hidden>
+      <label>当前型号（可选，留空沿用已保存的型号）<input id="inventoryModel" maxlength="64" autocapitalize="off" spellcheck="false"></label>
+      <label>服务器证书指纹（KO5 更新时显示）<input id="inventoryPin" maxlength="95" autocapitalize="off" spellcheck="false" placeholder="SHA-256 指纹，留空沿用"></label>
+      <label>设备验证码（长按小智 BOOT 查看）<input id="inventoryCode" type="password" maxlength="8" autocomplete="off"></label>
+      <label class="check"><input id="inventoryClear" type="checkbox">清除已保存的地址、型号和证书</label>
+    </div>
+    <div class="gateway-actions"><button id="inventorySave" type="button">连接</button></div>
+    <div id="inventoryResult" class="gateway-result" role="status">请输入服务器地址。</div>
   </div>
   <div id="zigbeePanel" class="gateway-grid" role="tabpanel" aria-labelledby="zigbeeTab" hidden><label>网关地址<input id="gatewayUrl" maxlength="96" value="http://192.168.1.195"></label><label>局域网 API 密钥<input id="gatewayToken" type="password" maxlength="64" autocomplete="new-password" placeholder="已配置时留空表示保留原密钥"></label><label>配置验证码（长按小智 BOOT 键，在屏幕上查看，60 秒内有效）<input id="gatewayCode" type="password" maxlength="8" autocomplete="off"></label><label class="check"><input id="gatewayClear" type="checkbox">清除已保存的密钥</label><div class="gateway-actions"><button id="gatewaySave" type="button">保存网关</button><button id="gatewayTest" class="secondary" type="button">测试/读取状态</button></div><div id="gatewayResult" class="gateway-result">正在读取配置…</div>
   </div>
@@ -526,6 +542,58 @@ displaySave.onclick=()=>{
 };
 const settingsToggle = document.querySelector('#gatewayToggle');
 const settingsTabs = Array.from(gateway.querySelectorAll('[role="tab"]'));
+const inventoryAddress = document.querySelector('#inventoryAddress');
+const inventorySave = document.querySelector('#inventorySave');
+const inventoryResult = document.querySelector('#inventoryResult');
+const inventoryModel = document.querySelector('#inventoryModel');
+const inventoryPin = document.querySelector('#inventoryPin');
+const officeInventoryFields = document.querySelector('#officeInventoryFields');
+const inventoryCode = document.querySelector('#inventoryCode');
+const inventoryClear = document.querySelector('#inventoryClear');
+let inventoryEnabled = false;
+let officeInventory = false;
+function showInventorySettings(state) {
+    inventoryEnabled = state.enabled !== false;
+    officeInventory = state.office === true;
+    inventoryAddress.value = state.address || '';
+    inventoryAddress.disabled = inventoryModel.disabled = inventorySave.disabled = !inventoryEnabled;
+    officeInventoryFields.hidden = !officeInventory || !inventoryEnabled;
+    if (officeInventory) {
+        inventoryAddress.placeholder = state.configured ? '已保存地址，留空沿用' : 'https://企业服务器';
+        inventoryModel.value = inventoryCode.value = inventoryPin.value = '';
+        inventoryClear.checked = false;
+    }
+    inventoryResult.textContent = state.message || (state.configured || state.address
+        ? '地址已保存。可在 Server 后台核对设备授权。'
+        : officeInventory ? '请输入企业 HTTPS 地址。' : '请输入服务器地址。');
+}
+async function loadInventoryAddress() {
+    try {
+        const state = await gatewayApi('/api/inventory/config', {headers:{'X-Robot-Screen':'1'}});
+        showInventorySettings(state);
+    } catch (error) {
+        inventoryResult.textContent = error.message;
+    }
+}
+inventorySave.onclick = async () => {
+    if (!inventoryEnabled) return;
+    inventorySave.disabled = true;
+    inventoryResult.textContent = '正在连接…';
+    try {
+        const payload = {address:inventoryAddress.value.trim()};
+        if (officeInventory) Object.assign(payload, {model_number:inventoryModel.value.trim(),
+            cert_sha256:inventoryPin.value.trim(),code:inventoryCode.value.trim(),clear:inventoryClear.checked});
+        const state = await gatewayApi('/api/inventory/config', {method:'POST',
+            headers:{'Content-Type':'application/json','X-Robot-Screen':'1'},
+            body:JSON.stringify(payload)});
+        showInventorySettings(state);
+    } catch (error) {
+        inventoryResult.textContent = error.message;
+    } finally {
+        inventorySave.disabled = !inventoryEnabled;
+    }
+};
+inventoryAddress.onkeydown = event => { if (event.key === 'Enter') inventorySave.click(); };
 function selectSettingsTab(selectedTab) {
     for (const tab of settingsTabs) {
         const selected = tab === selectedTab;
@@ -535,6 +603,7 @@ function selectSettingsTab(selectedTab) {
     }
     if (selectedTab.id === 'wakeTab') sendWakeSetup('status');
     if (selectedTab === displayTab) requestDisplayState();
+    if (selectedTab.id === 'inventoryTab') loadInventoryAddress();
 }
 settingsTabs.forEach((tab, index) => {
     tab.onclick = () => selectSettingsTab(tab);
@@ -559,6 +628,7 @@ settingsToggle.onclick = () => {
         loadGateway();
         sendWakeSetup('status');
         if (displayTab.getAttribute('aria-selected') === 'true') requestDisplayState();
+        if (document.querySelector('#inventoryTab').getAttribute('aria-selected') === 'true') loadInventoryAddress();
     }
 };
 const wakeMode = document.querySelector('#wakeSetupMode');
@@ -1699,6 +1769,87 @@ esp_err_t TextChatServer::GatewayStatusHandler(httpd_req_t* req) {
     return send_result;
 }
 
+static esp_err_t InventoryConfigHandler(httpd_req_t* req) {
+    char host[80]{};
+    const auto ip = WifiManager::GetInstance().GetIpAddress();
+    if (!SameOriginRequest(req) || ip.empty() ||
+        httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK ||
+        (ip != host && ip + ":80" != host)) {
+        return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "请通过小智的本机 IP 打开设置。");
+    }
+
+    CJsonUniquePtr response(cJSON_CreateObject());
+    if (!response) {
+        return httpd_resp_send_500(req);
+    }
+#if CONFIG_ROBOT_OFFICE_USB
+    const bool enabled = office_usb::EnterpriseEnabled();
+    cJSON_AddTrueToObject(response.get(), "office");
+    cJSON_AddBoolToObject(response.get(), "enabled", enabled);
+    if (!enabled && req->method == HTTP_POST) {
+        return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "家庭模式已关闭企业库存。");
+    }
+    if (!enabled) {
+        cJSON_AddStringToObject(response.get(), "message", "家庭模式已关闭企业库存。长按停止键切换。");
+    }
+#endif
+    if (req->method == HTTP_POST) {
+        if (!req->content_len || req->content_len > 384) {
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "库存服务器地址格式无效。");
+        }
+        std::string body(req->content_len, '\0');
+        for (size_t received = 0; received < body.size();) {
+            const int count = httpd_req_recv(req, body.data() + received, body.size() - received);
+            if (count <= 0) {
+                return ESP_FAIL;
+            }
+            received += count;
+        }
+        const CJsonUniquePtr input(cJSON_ParseWithOpts(body.c_str(), nullptr, true));
+        const auto* address = cJSON_GetObjectItemCaseSensitive(input.get(), "address");
+        if (!cJSON_IsString(address)) {
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请填写库存服务器地址。");
+        }
+#if CONFIG_ROBOT_OFFICE_USB
+        const auto* model = cJSON_GetObjectItemCaseSensitive(input.get(), "model_number");
+        if (model != nullptr && !cJSON_IsString(model)) {
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "型号格式无效。");
+        }
+        const auto* pin = cJSON_GetObjectItemCaseSensitive(input.get(), "cert_sha256");
+        if (pin != nullptr && !cJSON_IsString(pin)) {
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "证书指纹格式无效。");
+        }
+        const auto* code = cJSON_GetObjectItemCaseSensitive(input.get(), "code");
+        if (!cJSON_IsString(code) || std::strlen(code->valuestring) != 8 ||
+            !LightGatewayController::GetInstance().AuthorizeConfigUpdate(code->valuestring)) {
+            return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "请长按小智 BOOT，填写屏幕上的设备验证码。");
+        }
+        const auto result = office_inventory::Configure(TrimText(address->valuestring),
+            model ? TrimText(model->valuestring) : std::string(),
+            pin ? TrimText(pin->valuestring) : std::string(),
+            cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(input.get(), "clear")));
+#else
+        const auto result = home_inventory::SaveAndConnect(TrimText(address->valuestring));
+#endif
+        if (!result) {
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, result.error().c_str());
+        }
+        cJSON_AddStringToObject(response.get(), "message", result->c_str());
+    }
+#if CONFIG_ROBOT_OFFICE_USB
+    cJSON_AddBoolToObject(response.get(), "configured", office_inventory::HasAddress());
+#else
+    cJSON_AddStringToObject(response.get(), "address", home_inventory::ServerAddress().c_str());
+#endif
+    const CJsonStringUniquePtr json(cJSON_PrintUnformatted(response.get()));
+    if (!json) {
+        return httpd_resp_send_500(req);
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, json.get());
+}
+
 bool TextChatServer::Start(uint16_t port) {
     std::lock_guard lifecycle_lock(lifecycle_mutex_);
     if (server_handle_ != nullptr) {
@@ -1716,8 +1867,8 @@ bool TextChatServer::Start(uint16_t port) {
     config.ctrl_port = 32771;
     config.max_open_sockets = kMaxSocketCount;
     config.stack_size = 8192;
-    // Nine common routes, three bilingual wake routes and one optional browser test.
-    config.max_uri_handlers = 13;
+    // Eleven common routes, three bilingual wake routes and one optional browser test.
+    config.max_uri_handlers = 15;
 
     if (httpd_start(&server, &config) != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start text chat server");
@@ -1779,12 +1930,26 @@ bool TextChatServer::Start(uint16_t port) {
         .handler = GatewayStatusHandler,
         .user_ctx = nullptr,
     };
+    const httpd_uri_t inventory_config_get_uri = {
+        .uri = "/api/inventory/config",
+        .method = HTTP_GET,
+        .handler = InventoryConfigHandler,
+        .user_ctx = nullptr,
+    };
+    const httpd_uri_t inventory_config_post_uri = {
+        .uri = "/api/inventory/config",
+        .method = HTTP_POST,
+        .handler = InventoryConfigHandler,
+        .user_ctx = nullptr,
+    };
     if (httpd_register_uri_handler(server, &index_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &agenda_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &weather_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &screen_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &pinyin_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &websocket_uri) != ESP_OK ||
+        httpd_register_uri_handler(server, &inventory_config_get_uri) != ESP_OK ||
+        httpd_register_uri_handler(server, &inventory_config_post_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &gateway_config_get_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &gateway_config_post_uri) != ESP_OK ||
         httpd_register_uri_handler(server, &gateway_status_uri) != ESP_OK

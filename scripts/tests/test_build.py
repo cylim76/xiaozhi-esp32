@@ -1619,6 +1619,7 @@ class LanguageBuildTests(unittest.TestCase):
             required = {
                 "CONFIG_LCD_ST7789_240X320=y", "CONFIG_LANGUAGE_ZH_CN=y",
                 "CONFIG_ROBOT_CONTROL_BUTTONS=y", "CONFIG_ROBOT_I2C_TOUCH=y",
+                "CONFIG_ESP_CONSOLE_SECONDARY_NONE=y", "CONFIG_ROBOT_OFFICE_USB=y",
                 "CONFIG_BILINGUAL_WAKE_WORD=y", "CONFIG_USE_AFE_WAKE_WORD=y",
                 "CONFIG_HTTPD_WS_SUPPORT=y", "CONFIG_SR_MN_CN_MULTINET7_QUANT=y",
                 "CONFIG_SR_WN_WN9_NIHAOXIAOZHI_TTS=y", "CONFIG_SR_WN_WN9_HIESP=y",

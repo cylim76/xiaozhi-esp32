@@ -17,6 +17,14 @@
 - [GitHub Actions 51733109483](https://github.com/cylim76/xiaozhi-esp32/actions/runs/51733109483) 在 `main` 的 `7abb5ba` 上通过，只有 1 个固件任务和 1 个 ZIP。下载后与 GitHub 返回的 SHA-256 比对一致，确认镜像包含四键、触控回退及韩语模型。镜像报告 `v6.1.1-990-gf055aa2808c`，通过 [verify_assets](../scripts/publish_firmware.py) 的芯片、应用、版本、SDK 和 ZIP 结构校验。仅本次 Actions ZIP 对应 `fe0e7faafd41b1aafc05904b5b95da9295fd5e67bc0a9cd92f943eba9f68876a`，未发 Release。
 - 未连接实物。现场先核对旧版设备 GPIO8–14、17 是否空闲，再用同一个包检查无按键、普通非触摸屏、触控未接及接齐四种情况。实际控制和触控映射按下方回归清单验证。
 
+## 家庭与办公模式
+
+先运行 `python -m unittest discover -s scripts/tests -p test_office_usb.py -v`，再按四键中韩双语触控配置编译。Bridge 检查覆盖握手、会话匹配、重复录音号、PCM 字节、丢帧和断线清理。
+
+1. 先验证家庭 Wi-Fi 聊天和天气及库存配置关闭。长按「停止」确认重启到办公并保留 Wi-Fi。用原生 USB 口连接 Windows，核对 COM 口和 Bridge 握手。
+2. 短按 BOOT 录制「演示型号八五一二零六在哪里」。再按 BOOT 结束，确认 Bridge 自动显示两个候选并由电脑播报。等播完再录一轮「第二个」，核对 B1 的 `02-1-BB-03-A`。再录「型号九一二，六零四，在哪里」，应直接显示 B2 的 `03-1-CC-04-A`。
+3. 录音途中拔线，确认半段录音未转发。用实体屏验证码保存企业 HTTPS 地址，批准办公小智，在拔掉 USB 时重复上面的查询。核对小智的屏幕、扬声器、12 秒录音上限及网页镜像暂停。插回原 COM 口核对 USB 优先，长按「停止」回家用模式核对聊天天气和企业入口关闭。
+
 ## 服务升级与恢复
 
 2026-12-24 在 Linux、Python 3.12.14 上执行 `bash deploy.sh --check` 和 `python3 -B -m unittest discover -s deploy_mcp_service -v`，30 项服务测试通过。使用临时 Git 仓库验证快进和拒绝覆盖，模拟 sudo、systemd、软件包安装及小智重连。测试覆盖双服务切换、已停用实例、回滚重试、目录切换中断、备份损坏和新增配对保留。实际执行 GnuPG 加解密、SQLite WAL 备份和回环 HTTP/HTTPS 健康检查。CI 中非 root 的同步测试及 GnuPG、OpenSSL 用例取决于运行身份和工具可用性。
