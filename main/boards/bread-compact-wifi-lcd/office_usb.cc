@@ -30,8 +30,6 @@ namespace office_usb {
 namespace {
 
 constexpr const char* kTag = "OfficeUsb";
-constexpr const char* kSettings = "robot_mode";
-constexpr const char* kOfficeKey = "office";
 constexpr int64_t kBridgeTimeoutUs = 4000000;
 constexpr int64_t kAckTimeoutUs = 3000000;
 constexpr uint64_t kSessionMask = 0xffffffff00000000ULL;
@@ -39,6 +37,7 @@ std::atomic<bool> running{false};
 std::atomic<bool> recording_busy{false};
 std::atomic<bool> uploading{false};
 std::atomic<bool> switching{false};
+std::atomic<bool> configuring{false};
 bool usb_available = false;
 constexpr uint32_t kMaxChunks = 600;
 constexpr size_t kSamplesPerChunk = 320;
@@ -64,7 +63,7 @@ bool LoadOfficeMode() {
     }
     if (error != ESP_OK) {
         ESP_LOGE(kTag, "Reading robot mode failed: %s", esp_err_to_name(error));
-        return true;
+        return false;
     }
     return office != 0;
 }
@@ -246,9 +245,9 @@ void Run(void*) {
                     if (!switching) {
                         const auto result = office_inventory::Query({wifi_audio.get(), chunks * kChunkBytes});
                         wifi_audio.reset();
-                        app.Schedule([text = result.text] {
+                        app.Schedule([text = result.text, failed = result.failed] {
                             auto* display = Board::GetInstance().GetDisplay();
-                            display->ShowNotification("Wi-Fi 库存查询已返回");
+                            display->ShowNotification(failed ? "办公查询失败" : "Wi-Fi 库存查询已返回");
                             display->SetChatMessage("office_inventory", text.c_str());
                         });
                         office_inventory::PlayAnswer(result.speech_id, generation, result.speech_parts);
@@ -290,7 +289,8 @@ void Run(void*) {
             }
         } else {
             finish();
-            Notify("请连接 Bridge 或配置办公 Wi-Fi 库存");
+            Notify(office_inventory::HasAddress() ? "无法连接办公服务器，请检查公司网络"
+                                                  : "请连接 Bridge 或在办公助手填写 API 地址");
         }
     }
 }
@@ -310,31 +310,30 @@ bool RecordingBusy() {
     return recording_busy;
 }
 
-void ToggleMode() {
+bool BeginSettings() {
+    if (configuring.exchange(true))
+        return false;
     auto& app = Application::GetInstance();
-    if (app.IsCriticalActionActive() || app.GetDeviceState() == kDeviceStateUpgrading) {
-        Notify("设备正在更新，稍后再切换");
+    if (switching || recording_busy || app.IsCriticalActionActive() ||
+        app.GetDeviceState() != kDeviceStateIdle) {
+        configuring = false;
+        return false;
+    }
+    return true;
+}
+
+void EndSettings(bool restart) {
+    if (!restart) {
+        configuring = false;
         return;
     }
-    nvs_handle_t handle;
-    auto error = nvs_open(kSettings, NVS_READWRITE, &handle);
-    if (error == ESP_OK) {
-        error = nvs_set_u8(handle, kOfficeKey, IsOfficeMode() ? 0 : 1);
-        if (error == ESP_OK) {
-            error = nvs_commit(handle);
-        }
-        nvs_close(handle);
-    }
-    if (error != ESP_OK) {
-        Notify("保存模式失败，请重试");
-        return;
-    }
-    Board::GetInstance().GetDisplay()->ShowNotification(
-        IsOfficeMode() ? "切换到家庭模式，正在重启" : "切换到办公模式，正在重启");
+    // Mode is latched at boot. Reply to the phone before stopping the network.
     switching = true;
-    capture_generation = 0;
-    app.GetAudioService().EnableLocalCapture(false);
-    app.Reboot();
+    Application::GetInstance().Schedule([] {
+        Board::GetInstance().GetDisplay()->ShowNotification(
+            IsOfficeMode() ? "切换到家庭模式，正在重启" : "切换到办公模式，正在重启");
+        Application::GetInstance().Reboot();
+    });
 }
 
 void Start() {
@@ -365,12 +364,12 @@ void ToggleRecording() {
         Notify("正在查询库存，请稍等");
         return;
     }
-    if (!recording_busy) {
-        if (!Application::GetInstance().BeginLocalRecording()) {
-            Notify("请先结束对话，并确认麦克风已开启");
+    if (!recording_busy.exchange(true)) {
+        if (configuring || !Application::GetInstance().BeginLocalRecording()) {
+            recording_busy = false;
+            Notify("请先完成设置或结束对话，并确认麦克风已开启");
             return;
         }
-        recording_busy = true;
     }
     toggle_requested = true;
 }

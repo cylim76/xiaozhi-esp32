@@ -405,6 +405,30 @@ int main(int argc, char**) {
             };
             assert(label("请说：你好 / Hi ESP"));
             Capture("clock", i);
+            panel.Standby("请说：你好 / 오픈클로", face);
+            Advance(200);
+            bool checked_korean = false;
+            auto* root = lv_screen_active();
+            for (unsigned k = 0; k < lv_obj_get_child_count(root); ++k) {
+                auto* parent = lv_obj_get_child(root, k);
+                for (unsigned j = 0; j < lv_obj_get_child_count(parent); ++j) {
+                    auto* obj = lv_obj_get_child(parent, j);
+                    if (!lv_obj_check_type(obj, &lv_label_class) || !lv_obj_is_visible(obj) ||
+                        !std::strstr(lv_label_get_text(obj), "오픈클로"))
+                        continue;
+                    auto* font = lv_obj_get_style_text_font(obj, LV_PART_MAIN);
+                    for (char32_t ch : {U'오', U'픈', U'클', U'로'}) {
+                        lv_font_glyph_dsc_t glyph{};
+                        assert(lv_font_get_glyph_dsc(font, &glyph, ch, 0));
+                        assert(!glyph.is_placeholder && glyph.box_w && glyph.box_h && glyph.adv_w);
+                    }
+                    checked_korean = true;
+                }
+            }
+            assert(checked_korean);
+            Capture("korean", i);
+            panel.Standby("请说：你好 / Hi ESP", face);
+            Advance(100);
             state.night = true;
             panel.Sync(state);
             theme();

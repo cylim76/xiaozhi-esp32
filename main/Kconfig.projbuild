@@ -1022,7 +1022,7 @@ config ROBOT_OFFICE_USB
     depends on IDF_TARGET_ESP32S3 && ROBOT_CONTROL_BUTTONS && ESP_CONSOLE_SECONDARY_NONE && !ESP_CONSOLE_USB_SERIAL_JTAG
     default n
     help
-        Long-press Stop to change mode. Both modes can use Wi-Fi. Office
+        Use the web settings switch to change mode. Both modes use Wi-Fi. Office
         inventory uses a connected USB Bridge or a configured HTTPS Server.
 
 config USE_MULTILINE_CHAT_MESSAGE

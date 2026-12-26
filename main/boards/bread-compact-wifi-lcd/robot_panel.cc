@@ -13,6 +13,56 @@ constexpr int kPadding = 8;
 constexpr int kGap = 6;
 constexpr int kMaxBytes = 4096;
 
+// The 20 px common font omits 픈. The built-in basic font also lacks 클.
+// Keep the original font (including live glyphs) for every character it supplies.
+void SetHintFont(lv_font_t& hint, const lv_font_t* text) {
+    // Two 16 x 18 Hangul syllables, 2 bits per pixel.
+    static constexpr uint8_t bitmap[] = {
+        // 클
+        0x3f, 0xff, 0xff, 0xfc, 0x15, 0x55, 0x55, 0x6c, 0x00, 0x00, 0x00, 0x2c,
+        0x3f, 0xff, 0xff, 0xfc, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x38,
+        0x00, 0x00, 0x00, 0x70, 0xff, 0xff, 0xff, 0xff, 0x55, 0x55, 0x55, 0x55,
+        0x00, 0x00, 0x00, 0x00, 0x3f, 0xff, 0xff, 0xfc, 0x15, 0x55, 0x55, 0x6c,
+        0x00, 0x00, 0x00, 0x2c, 0x3f, 0xff, 0xff, 0xfc, 0x39, 0x55, 0x55, 0x54,
+        0x38, 0x00, 0x00, 0x00, 0x3f, 0xff, 0xff, 0xfc, 0x15, 0x55, 0x55, 0x54,
+        // 픈
+        0x3f, 0xff, 0xff, 0xfc, 0x17, 0x95, 0x56, 0xd4, 0x03, 0x80, 0x02, 0xc0,
+        0x03, 0x80, 0x02, 0xc0, 0x03, 0x80, 0x02, 0xc0, 0x3f, 0xff, 0xff, 0xfc,
+        0x15, 0x55, 0x55, 0x54, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
+        0x55, 0x55, 0x55, 0x55, 0x00, 0x00, 0x00, 0x00, 0x38, 0x00, 0x00, 0x00,
+        0x38, 0x00, 0x00, 0x00, 0x38, 0x00, 0x00, 0x00, 0x38, 0x00, 0x00, 0x00,
+        0x38, 0x00, 0x00, 0x00, 0x3f, 0xff, 0xff, 0xfc, 0x15, 0x55, 0x55, 0x54,
+    };
+    static constexpr lv_font_fmt_txt_glyph_dsc_t glyphs[] = {
+        {}, {0, 18 * 16, 16, 18, 1, -2}, {72, 18 * 16, 16, 18, 1, -2}};
+    static constexpr uint16_t offsets[] = {0, U'픈' - U'클'};
+    static constexpr lv_font_fmt_txt_cmap_t cmap = {
+        .range_start = U'클',
+        .range_length = U'픈' - U'클' + 1,
+        .glyph_id_start = 1,
+        .unicode_list = offsets,
+        .list_length = 2,
+        .type = LV_FONT_FMT_TXT_CMAP_SPARSE_TINY,
+    };
+    static const lv_font_fmt_txt_dsc_t data = {
+        .glyph_bitmap = bitmap, .glyph_dsc = glyphs, .cmaps = &cmap, .cmap_num = 1, .bpp = 2};
+    hint.get_glyph_dsc = [](const lv_font_t* font, lv_font_glyph_dsc_t* glyph, uint32_t cp,
+                            uint32_t next) {
+        if (cp != U'픈' && cp != U'클')
+            return false;
+        lv_font_glyph_dsc_t original{};
+        if (lv_font_get_glyph_dsc(font->fallback, &original, cp, next) && !original.is_placeholder)
+            return false;
+        return lv_font_get_glyph_dsc_fmt_txt(font, glyph, cp, next);
+    };
+    hint.get_glyph_bitmap = lv_font_get_bitmap_fmt_txt;
+    hint.dsc = &data;
+    hint.fallback = text;
+    hint.line_height = text->line_height;
+    hint.base_line = text->base_line;
+    hint.kerning = text->kerning;
+}
+
 lv_obj_t* Box(lv_obj_t* parent) {
     auto* obj = lv_obj_create(parent);
     lv_obj_remove_style_all(obj);
@@ -149,6 +199,8 @@ void RobotPanel::Layout(int width, int height) {
     if (width == width_ && height == height_ && font == font_)
         return;
     font_ = font;
+    SetHintFont(hint_font_, font);
+    lv_obj_set_style_text_font(hint_, &hint_font_, 0);
     lv_font_glyph_dsc_t glyph{};
     chinese_labels_ = lv_font_get_glyph_dsc(font, &glyph, U'快', 0) && !glyph.is_placeholder;
     lv_label_set_text(title_, chinese_labels_ ? "快捷设置" : "Settings");

@@ -8,6 +8,7 @@
 #include "board.h"
 #include "mcp_server.h"
 #include "office_usb.h"
+#include "office_settings.h"
 #include "settings.h"
 
 #include <esp_crt_bundle.h>
@@ -16,12 +17,12 @@
 #include <esp_timer.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
+#include <nvs.h>
 #include <psa/crypto.h>
 #include <wifi_manager.h>
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <mutex>
 #include <string_view>
 #include <strings.h>
@@ -29,7 +30,12 @@
 namespace office_inventory {
 namespace {
 
-constexpr char kNamespace[] = "office_inventory";
+// "office_inventory" exceeds IDF's 15-byte namespace limit and could never be opened.
+constexpr char kProfileKey[] = "office_profile";
+static_assert(sizeof(office_usb::kSettings) <= NVS_NS_NAME_MAX_SIZE);
+static_assert(sizeof(kProfileKey) <= NVS_KEY_NAME_MAX_SIZE);
+constexpr char kUnreachable[] =
+    "无法连接 EnterpriseAI Server，请检查公司网络、API 地址和 HTTPS 证书。";
 constexpr size_t kMaxResponse = 12000;
 constexpr uint8_t kMaxSpeechParts = 10;
 
@@ -44,42 +50,10 @@ std::mutex mutex;
 std::string pending_selection;
 thread_local const std::string* connecting_pin = nullptr;
 
-bool Alnum(unsigned char c) {
-    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-}
-
-bool ValidAddress(std::string_view address) {
-    if (!address.starts_with("https://") || address.size() <= 8 || address.size() > 160) {
-        return false;
-    }
-    address.remove_prefix(8);
-    const auto colon = address.find(':');
-    const auto host = address.substr(0, colon);
-    if (host.empty() || !Alnum(host.front()) || !Alnum(host.back()) ||
-        !std::all_of(host.begin(), host.end(), [](unsigned char c) {
-            return Alnum(c) || c == '.' || c == '-';
-        })) {
-        return false;
-    }
-    if (colon == std::string_view::npos) {
-        return true;
-    }
-    const auto port = address.substr(colon + 1);
-    unsigned value = 0;
-    const auto [end, error] = std::from_chars(port.data(), port.data() + port.size(), value);
-    return error == std::errc{} && end == port.data() + port.size() && value > 0 && value <= 65535;
-}
-
-bool ValidModel(std::string_view model) {
-    return model.empty() || (model.size() <= 64 && Alnum(model.front()) && Alnum(model.back()) &&
-        std::all_of(model.begin(), model.end(), [](unsigned char c) {
-            return Alnum(c) || c == '.' || c == '_' || c == '/' || c == '-';
-        }));
-}
-
-bool ValidPin(std::string_view pin) {
-    return pin.size() == 64 && pin.find_first_not_of("0123456789abcdef") == std::string_view::npos;
-}
+using office_settings::Alnum;
+using office_settings::ValidAddress;
+using office_settings::ValidModel;
+using office_settings::ValidPin;
 
 int VerifyPinnedLeaf(void* context, mbedtls_x509_crt* leaf, int depth, uint32_t* flags) {
     if (depth != 0) {
@@ -112,7 +86,7 @@ esp_err_t AttachPinnedVerifier(void* conf) {
 }
 
 Profile ReadProfile() {
-    const auto saved = Settings(kNamespace).GetString("profile");
+    const auto saved = Settings(office_usb::kSettings).GetString(kProfileKey);
     const auto first = saved.find('\n');
     const auto second = first == std::string::npos ? first : saved.find('\n', first + 1);
     if (second == std::string::npos) {
@@ -162,7 +136,7 @@ HttpHandle OpenClient(const Profile& profile, const std::string& url,
     config.method = HTTP_METHOD_POST;
     config.crt_bundle_attach = profile.pin.empty() ? esp_crt_bundle_attach : AttachPinnedVerifier;
     config.disable_auto_redirect = true;
-    config.timeout_ms = 16000;
+    config.timeout_ms = url.ends_with("/api/devices/register") ? 5000 : 16000;
     config.event_handler = on_event;
     config.user_data = user_data;
     HttpHandle http(esp_http_client_init(&config), esp_http_client_cleanup);
@@ -190,7 +164,7 @@ std::expected<CJsonUniquePtr, std::string> Post(const Profile& profile, const ch
     const auto url = profile.address + path;
     const auto http = OpenClient(profile, url);
     if (!http) {
-        return std::unexpected("无法启动企业 HTTPS 连接。");
+        return std::unexpected(kUnreachable);
     }
     const auto handle = http.get();
     esp_http_client_set_header(handle, "Content-Type", content_type);
@@ -205,20 +179,20 @@ std::expected<CJsonUniquePtr, std::string> Post(const Profile& profile, const ch
         }
     }
     if (OpenConnection(handle, profile, body.size()) != ESP_OK) {
-        return std::unexpected("企业 HTTPS 连接失败，请核对 Wi-Fi、证书和地址。");
+        return std::unexpected(kUnreachable);
     }
     for (size_t sent = 0; sent < body.size();) {
         const auto count = esp_http_client_write(
             handle, body.data() + sent, std::min<size_t>(4096, body.size() - sent));
         if (count <= 0) {
-            return std::unexpected("上传录音失败，请重新录音。");
+            return std::unexpected(kUnreachable);
         }
         sent += count;
     }
     const auto length = esp_http_client_fetch_headers(handle);
     const auto status = esp_http_client_get_status_code(handle);
     if (length < 0 || length > kMaxResponse || status < 100) {
-        return std::unexpected("库存服务器响应不可用。");
+        return std::unexpected(kUnreachable);
     }
     std::string response;
     char block[512];
@@ -257,60 +231,12 @@ std::expected<CJsonUniquePtr, std::string> Post(const Profile& profile, const ch
 
 bool HasAddress() {
     std::lock_guard lock(mutex);
-    return office_usb::EnterpriseEnabled() && !ReadProfile().address.empty();
+    return !ReadProfile().address.empty();
 }
 
-std::expected<std::string, std::string> Configure(std::string address, std::string model, std::string pin, bool clear) {
-    if (!office_usb::EnterpriseEnabled()) {
-        return std::unexpected("请先长按停止键切到办公模式。");
-    }
-    if (!address.empty() && address.back() == '/') {
-        address.pop_back();
-    }
-    if ((!address.empty() && !ValidAddress(address)) || !ValidModel(model)) {
-        return std::unexpected("请填写企业 HTTPS 地址及有效的型号。");
-    }
-    std::erase(pin, ':');
-    std::transform(pin.begin(), pin.end(), pin.begin(), [](unsigned char c) {
-        return c >= 'A' && c <= 'F' ? c - 'A' + 'a' : c;
-    });
-    if (!clear && !pin.empty() && !ValidPin(pin)) {
-        return std::unexpected("请填写更新脚本给出的服务器证书 SHA-256 指纹。");
-    }
-    Profile profile;
-    {
-        std::lock_guard lock(mutex);
-        if (office_usb::RecordingBusy()) {
-            return std::unexpected("请等本次录音查询结束再改设置。");
-        }
-        Settings settings(kNamespace, true);
-        if (clear) {
-            settings.EraseKey("profile");
-            pending_selection.clear();
-            return "已清除办公 Wi-Fi 地址。";
-        }
-        profile = ReadProfile();
-        if (address.empty()) {
-            address = profile.address;
-        }
-        if (address.empty()) {
-            return std::unexpected("请填写企业 HTTPS 地址。");
-        }
-        if (profile.address != address) {
-            profile = {std::move(address), "", NewCredential(), {}};
-            if (profile.credential.empty()) {
-                return std::unexpected("无法生成办公设备凭据。");
-            }
-        }
-        if (!model.empty()) {
-            profile.model = std::move(model);
-        }
-        if (!pin.empty()) {
-            profile.pin = std::move(pin);
-        }
-        pending_selection.clear();
-        settings.SetString("profile", profile.address + '\n' + profile.model + '\n' + profile.credential + '\n' + profile.pin);
-    }
+static std::expected<std::string, std::string> Register(const Profile& profile) {
+    if (!WifiManager::GetInstance().IsConnected())
+        return std::unexpected(kUnreachable);
     const auto uuid = Board::GetInstance().GetUuid();
     const auto name = "小智 " + uuid.substr(uuid.size() > 8 ? uuid.size() - 8 : 0);
     CJsonUniquePtr payload(cJSON_CreateObject());
@@ -325,7 +251,7 @@ std::expected<std::string, std::string> Configure(std::string address, std::stri
     const auto reply = Post(profile, "/api/devices/register", "application/json",
                             {json.get(), std::string_view(json.get()).size()});
     if (!reply) {
-        return "地址已保存。" + reply.error();
+        return std::unexpected(reply.error());
     }
     const auto* root = reply->get();
     if (Field(root, "protocol_version") != "0.1.0-device.draft.1") {
@@ -333,16 +259,95 @@ std::expected<std::string, std::string> Configure(std::string address, std::stri
     }
     const auto status = Field(root, "status");
     if (status == "approved") {
-        return "办公 Wi-Fi 已获批准。USB 未连接时可用 BOOT 查库存。";
+        return "已连接 EnterpriseAI Server，设备已获批准。短按 BOOT 可查询库存。";
     }
     if (status == "revoked") {
-        return "办公设备已被撤销，请联系管理员。";
+        return std::unexpected("办公设备已被撤销，请联系管理员。");
     }
     const auto id = Field(root, "device_id");
     if (status == "pending" && id.size() == 32) {
         return "设备已登记，请批准编号后八位 " + std::string(id.substr(24)) + " 的办公小智。";
     }
     return std::unexpected("办公设备登记响应无效。");
+}
+
+std::expected<std::string, std::string> Configure(bool enabled, std::string address,
+                                                  std::string model, std::string pin, bool clear,
+                                                  bool usb_only) {
+    // The web handler reserves the recording path. Never hold this mutex over HTTPS.
+    if (office_usb::RecordingBusy())
+        return std::unexpected("请等本次录音查询结束再改设置。");
+    if (clear && !enabled)
+        return std::unexpected("关闭办公助手时会保留原设置。");
+
+    std::string saved;
+    std::string message = "已关闭办公助手，保留已保存的连接设置。";
+    if (enabled && (clear || usb_only)) {
+        if (usb_only && !clear && HasAddress())
+            return std::unexpected("已有 Wi-Fi 配置。请先确认是否清除。");
+        message = clear ? "已清除办公 Wi-Fi 设置，可使用 USB Bridge。"
+                        : "已启用 USB Bridge 模式。";
+    } else if (enabled) {
+        const bool reuse = address.empty();
+        if (!reuse && !office_settings::NormalizeAddress(address))
+            return std::unexpected("请填写 EnterpriseAI Server 的 HTTPS 根地址或 /api 地址。");
+        if (!ValidModel(model))
+            return std::unexpected("型号格式无效。");
+        std::erase(pin, ':');
+        std::transform(pin.begin(), pin.end(), pin.begin(), [](unsigned char c) {
+            return c >= 'A' && c <= 'F' ? c - 'A' + 'a' : c;
+        });
+        if (!pin.empty() && !ValidPin(pin))
+            return std::unexpected("请填写服务器证书的 SHA-256 指纹。");
+
+        Profile profile;
+        {
+            std::lock_guard lock(mutex);
+            profile = ReadProfile();
+        }
+        if (reuse && profile.address.empty())
+            return std::unexpected("请填写 EnterpriseAI Server API 地址。");
+        if (!reuse && address != profile.address) {
+            profile = {std::move(address), "", NewCredential(), {}};
+            if (profile.credential.empty())
+                return std::unexpected("无法生成办公设备凭据。");
+        }
+        if (!model.empty())
+            profile.model = std::move(model);
+        if (!pin.empty())
+            profile.pin = std::move(pin);
+        auto reply = Register(profile);
+        if (!reply)
+            return std::unexpected(reply.error());
+        message = std::move(*reply);
+        saved = profile.address + '\n' + profile.model + '\n' + profile.credential + '\n' + profile.pin;
+    }
+
+    // A failed connection must leave both the current profile and mode alone.
+    auto& app = Application::GetInstance();
+    if (app.IsCriticalActionActive() || app.GetDeviceState() != kDeviceStateIdle)
+        return std::unexpected("请在机器人待命时保存。");
+    std::lock_guard lock(mutex);
+    nvs_handle_t handle;
+    auto error = nvs_open(office_usb::kSettings, NVS_READWRITE, &handle);
+    if (error == ESP_OK) {
+        if (clear) {
+            error = nvs_erase_key(handle, kProfileKey);
+            if (error == ESP_ERR_NVS_NOT_FOUND)
+                error = ESP_OK;
+        } else if (!saved.empty()) {
+            error = nvs_set_str(handle, kProfileKey, saved.c_str());
+        }
+        if (error == ESP_OK && enabled != office_usb::IsOfficeMode())
+            error = nvs_set_u8(handle, office_usb::kOfficeKey, enabled);
+        if (error == ESP_OK)
+            error = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    if (error != ESP_OK)
+        return std::unexpected("无法保存办公助手设置，请检查设备存储空间。");
+    pending_selection.clear();
+    return message;
 }
 
 bool CanQuery() {
@@ -360,9 +365,10 @@ Answer Query(std::span<const char> pcm) {
         profile = ReadProfile();
         selection = pending_selection;
     }
-    if (profile.address.empty() || !WifiManager::GetInstance().IsConnected()) {
-        return {"办公 Wi-Fi 库存入口不可用，请检查设置。", {}};
-    }
+    if (profile.address.empty())
+        return {"请到设置中的办公助手填写 API 地址。", {}};
+    if (!WifiManager::GetInstance().IsConnected())
+        return {kUnreachable, {}};
 
     const auto reply = Post(profile, "/api/office/inventory/voice", "application/octet-stream", pcm,
                             &selection);
@@ -385,7 +391,7 @@ Answer Query(std::span<const char> pcm) {
     const int parts = cJSON_IsNumber(count) ? count->valueint : 1;
     const bool speak = ValidId(speech_id) && parts >= 1 && parts <= kMaxSpeechParts;
     return {std::string(answer) + "\n识别：" + std::string(transcript),
-            speak ? std::string(speech_id) : std::string(), static_cast<uint8_t>(speak ? parts : 0)};
+            speak ? std::string(speech_id) : std::string(), static_cast<uint8_t>(speak ? parts : 0), false};
 }
 
 static bool PlayPart(const Profile& profile, const std::string& speech_id, uint8_t part,

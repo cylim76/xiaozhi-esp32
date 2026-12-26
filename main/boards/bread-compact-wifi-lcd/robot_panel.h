@@ -111,6 +111,7 @@ private:
     lv_timer_t* timer_ = nullptr;
     const lv_font_t* icons_ = nullptr;
     const lv_font_t* font_ = nullptr;
+    lv_font_t hint_font_{};
     bool chinese_labels_ = false;
     Handler handler_ = nullptr;
     PanelState state_;

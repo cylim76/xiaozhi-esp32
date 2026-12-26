@@ -4,6 +4,93 @@ const fs = require('node:fs');
 const { chromium } = require('playwright');
 
 
+async function testOffice(page, el, waitText) {
+    const saves = [];
+    let enabled = false, configured = false;
+    let fail = true, codes = 0, reads = 0;
+    const status = () => ({office:true, enabled, configured});
+    await page.route('**/api/inventory/config', async route => {
+        const request = route.request();
+        assert.equal(request.headers()['x-robot-screen'], '1');
+        if (request.method() === 'GET') {
+            reads++;
+            return route.fulfill({json:status()});
+        }
+        const body = request.postDataJSON();
+        if (body.action === 'code') {
+            codes++;
+            return route.fulfill({json:{ok:true}});
+        }
+        saves.push(body);
+        if (body.enabled && fail)
+            return route.fulfill({status:400, body:'无法连接 EnterpriseAI Server，请检查公司网络。'});
+        const restart = enabled !== body.enabled;
+        enabled = body.enabled;
+        if (enabled) configured = !body.clear && !body.usb_only;
+        return route.fulfill({json:{...status(),restart,message:enabled ? '设备已登记，请批准。' : '已关闭办公助手。'}});
+    });
+    const toggle = page.getByRole('switch',{name:'办公模式'});
+    const fillCode = async () => {
+        await el('officeCode').click();
+        await waitText('inventoryResult','60 秒');
+        await el('inventoryCode').fill('12AB34cd');
+    };
+    assert.equal(await el('inventoryTab').innerText(), '办公助手');
+    await el('inventoryTab').click();
+    await waitText('officeState','当前为家庭模式');
+    assert(!await toggle.isChecked());
+    assert(await el('inventoryAddress').isHidden());
+    const box = await toggle.boundingBox();
+    await page.mouse.move(box.x + 7, box.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 38, box.y + 12, {steps:5});
+    await page.mouse.up();
+    await waitText('officeState','进入办公模式');
+    assert(await toggle.isChecked());
+    await el('inventorySave').click();
+    await waitText('inventoryResult','请输入');
+    assert.equal(saves.length,0);
+    await el('inventoryAddress').fill('http://office.example');
+    await el('inventorySave').click();
+    await waitText('inventoryResult','HTTPS');
+    assert.equal(saves.length,0);
+    await el('inventoryAddress').fill('https://office.example/api/');
+    assert(!await el('inventoryResult').evaluate(el => el.hasAttribute('data-error')));
+    for (const width of [320, 390, 900]) {
+        await page.setViewportSize({width,height:760});
+        assert(await el('inventoryPanel').evaluate(p => p.scrollWidth <= p.clientWidth + 1));
+    }
+    await fillCode();
+    await el('inventorySave').click();
+    await waitText('inventoryResult','无法连接 EnterpriseAI Server');
+    assert.equal(await el('inventoryCode').inputValue(),'');
+    assert.equal(await el('inventoryAddress').inputValue(),'https://office.example/api/');
+    assert.equal(saves[0].code,'12ab34cd');
+    assert(!enabled && await el('inventorySave').isEnabled());
+    fail = false;
+    await fillCode();
+    await el('inventorySave').click();
+    await waitText('inventoryResult','正在重启');
+    assert(await toggle.isDisabled());
+    await waitText('inventoryResult','已切换至办公模式');
+    assert((await el('inventoryResult').innerText()).includes('设备已登记'));
+    assert(enabled && configured && await toggle.isChecked());
+    assert.equal(saves[1].address,'https://office.example/api/');
+    assert.equal(await el('inventoryAddress').inputValue(),'');
+    assert(reads >= 2);
+    fail = true;
+    await el('inventoryAddress').fill('https://new.example');
+    await toggle.click();
+    await fillCode();
+    await el('inventorySave').click();
+    await waitText('inventoryResult','已切换至家庭模式');
+    assert.deepEqual(saves[2],{enabled:false,address:'',code:'12ab34cd'});
+    assert(!enabled && configured && !await toggle.isChecked());
+    assert.equal(codes,3);
+    await el('displayTab').click();
+    console.log('PASS office switch, unreachable API, verification, reconnect and offline disable');
+}
+
 async function testMirror(page, el) {
     const taps = [];
     let polls = 0, mode = 0, layout = 1, w = 240, h = 320, fixture;
@@ -353,6 +440,7 @@ async function run() {
             assert.equal(new Set(await row.evaluateAll(bs => bs.map(b => b.offsetTop))).size, 1);
             assert(await el('displayPanel').evaluate(p => p.scrollWidth <= p.clientWidth + 1));
         }
+        await testOffice(page, el, waitText);
         await testChineseWake(page, el, send, messages, waitText);
         await testMirror(page, el);
         await testWeather(page, el, waitText);

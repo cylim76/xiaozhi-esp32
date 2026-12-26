@@ -56,8 +56,8 @@ void RobotLcdDisplay::SetupUI() {
             if (lcd.private_inventory_visible_ || lcd.wifi_provisioning_panel_ || state == kDeviceStateWifiConfiguring ||
                 state == kDeviceStateActivating ||
                 (!lv_obj_has_flag(lcd.notification_label_, LV_OBJ_FLAG_HIDDEN) &&
-                 std::strncmp(lv_label_get_text(lcd.notification_label_), "Gateway code:", 13) ==
-                     0))
+                 (std::strncmp(lv_label_get_text(lcd.notification_label_), "Gateway code:", 13) == 0 ||
+                  std::strncmp(lv_label_get_text(lcd.notification_label_), "Office code:", 12) == 0)))
                 return View::Private;
             if (lcd.panel_.asleep())
                 return View::Sleep;

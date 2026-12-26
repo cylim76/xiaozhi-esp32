@@ -1,6 +1,7 @@
 # 当前状态
 
-- 家庭与办公模式已纳入唯一的四键中韩双语触控预设，默认使用家庭模式。运行 `python scripts/build.py bread-compact-wifi-lcd --zip` 即可构建。长按「停止」约两秒切换模式，详见[使用说明](SOFTWARE.md#家庭与办公模式)。下文的两款预发布包仅供追溯。
+- 2026-12-26 增加网页办公开关和企业连接失败提示，修复办公配置保存及韩语待命提示缺字。固件编译、电脑端模拟和网页测试通过。实机分段烧录后已核对家庭模式、网页开关和完整的韩语待命词。切换模式和企业服务查询仍待现场验证，见[测试清单](TESTING.md#家庭与办公模式)。
+- 家庭与办公模式已纳入唯一的四键中韩双语触控预设，默认使用家庭模式。运行 `python scripts/build.py bread-compact-wifi-lcd --zip` 即可构建。在「设置 → 办公助手」切换模式，详见[使用说明](SOFTWARE.md#家庭与办公模式)。下文的两款预发布包仅供追溯。
 - 小智 LCD 机器人统一使用[四键中韩双语触控版](DEVELOPMENT.md)。默认中文界面。实体按键与 CST836U 可不接，预留引脚见[硬件](HARDWARE.md)。[测试记录](TESTING.md)中其他版本名只用于追溯。[7abb5ba 的 CI](https://github.com/cylim76/xiaozhi-esp32/actions/runs/51733109483) 仅生成 1 个固件，下载校验、主机和界面模拟均通过，新一轮硬件验证待做。
 - [Build Boards](../.github/workflows/build.yml) 新上传的测试固件保留 3 天。需要长期回退的版本请及时另存。GitHub Releases 的固件和编译缓存不受此设置影响。
 
