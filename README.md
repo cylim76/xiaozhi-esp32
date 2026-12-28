@@ -4,6 +4,8 @@
 
 ## 本分支的开发入口
 
+**装机和维修**　[小智硬件手册](docs/HARDWARE.md) · [手机接线图](docs/xiaozhi-wiring.svg) · [5V 供电与跳线检查](docs/HARDWARE.md#供电与跳线)
+
 本仓库维护小智 AI 机器人固件，只维护一款桌面机器人固件 **四键中韩双语触控版**（ESP32-S3 N16R8，ST7789 240×320 IPS）。机器人负责语音、局域网网页聊天及云端智能体连接，通过局域网 API 与独立的 [lightctl-esp32 网关](https://github.com/cylim76/lightctl-esp32) 协作。
 
 从 [当前状态](docs/STATUS.md)、[接手指南](docs/HANDOVER.md) 与 [文档索引](docs/INDEX.md) 开始。构建入口是 `python scripts/build.py bread-compact-wifi-lcd --zip`，先按 [开发说明](docs/DEVELOPMENT.md) 激活 ESP-IDF 6.x。固件下载与烧录见 [firmware](firmware/README.md)。

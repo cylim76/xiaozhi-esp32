@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="1400" viewBox="0 0 360 1400" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">小智 ESP32-S3 N16R8 竖版接线速查图</title>
+  <desc id="desc">按信号名连接主板。含 13 针 ST7789 屏幕与 CST836U 触控、四个常开按键、INMP441 和 MAX98357A 示例。音频模块需核实型号。断电接线。</desc>
+  <style>
+    text { font: 16px "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #142f45; }
+    .h1 { font-size: 23px; font-weight: 700; fill: white; }
+    .info { font-size: 15px; fill: #b5ebdf; }
+    .section { font-size: 17px; font-weight: 700; fill: #fff; }
+    .note { font-size: 14px; fill: #42556a; }
+    .pin { font: bold 16px ui-monospace, "SFMono-Regular", Consolas, monospace; }
+    .no { font: bold 14px ui-monospace, Consolas, monospace; fill: #506477; }
+    .wire { fill: none; stroke: #087d78; stroke-width: 2; }
+    .bus { fill: none; stroke: #465668; stroke-width: 2; }
+    .warn { font-size: 15px; font-weight: bold; fill: #813907; }
+    .label { font-size: 16px; font-weight: 700; }
+  </style>
+  <rect width="360" height="1400" fill="#eaf0f4"/>
+  <rect width="360" height="92" fill="#112e45"/>
+  <text x="18" y="36" class="h1">小智机器人 · 接线速查</text>
+  <text x="18" y="70" class="info">ESP32-S3 N16R8   /   按丝印找脚，断电接线</text>
+  <g id="lcd" transform="translate(0 102)">
+    <rect x="8" width="344" height="494" rx="12" fill="#fff"/>
+    <path fill="#225472" d="M20 0H340Q352 0 352 12V39H8V12Q8 0 20 0Z"/>
+    <text x="22" y="26" class="section">01   屏幕与触控   /   2.4 英寸 · 13 针</text>
+    <text x="22" y="63" class="note">屏幕针脚</text><text x="333" y="63" class="note" text-anchor="end">主板</text>
+    <g id="lcd-1"><text x="35" y="92" class="no" text-anchor="end">1</text><text x="47" y="92" class="pin">GND</text><path d="M151 86H233" stroke="#465668" stroke-width="2"/><g fill="#465668"><circle cx="151" cy="86" r="3.2"/><circle cx="233" cy="86" r="3.2"/></g><text x="333" y="92" class="pin" text-anchor="end">GND</text></g>
+    <g id="lcd-2"><rect x="14" y="99" width="332" height="28" rx="4" fill="#f2f7fa"/><text x="35" y="120" class="no" text-anchor="end">2</text><text x="47" y="120" class="pin">VCC</text><path d="M151 114H233" stroke="#bb4b1b" stroke-width="2"/><g fill="#bb4b1b"><circle cx="151" cy="114" r="3.2"/><circle cx="233" cy="114" r="3.2"/></g><text x="333" y="120" class="pin" text-anchor="end">3V3</text></g>
+    <g id="lcd-3"><text x="35" y="148" class="no" text-anchor="end">3</text><text x="47" y="148" class="pin">SCL</text><path d="M151 142H233" stroke="#087d78" stroke-width="2"/><g fill="#087d78"><circle cx="151" cy="142" r="3.2"/><circle cx="233" cy="142" r="3.2"/></g><text x="333" y="148" class="pin" text-anchor="end">GPIO21</text></g>
+    <g id="lcd-4"><rect x="14" y="155" width="332" height="28" rx="4" fill="#f2f7fa"/><text x="35" y="176" class="no" text-anchor="end">4</text><text x="47" y="176" class="pin">SDA</text><path d="M151 170H233" stroke="#087d78" stroke-width="2"/><g fill="#087d78"><circle cx="151" cy="170" r="3.2"/><circle cx="233" cy="170" r="3.2"/></g><text x="333" y="176" class="pin" text-anchor="end">GPIO47</text></g>
+    <g id="lcd-5"><text x="35" y="204" class="no" text-anchor="end">5</text><text x="47" y="204" class="pin">RST</text><path d="M151 198H233" stroke="#087d78" stroke-width="2"/><g fill="#087d78"><circle cx="151" cy="198" r="3.2"/><circle cx="233" cy="198" r="3.2"/></g><text x="333" y="204" class="pin" text-anchor="end">GPIO45</text></g>
+    <g id="lcd-6"><rect x="14" y="211" width="332" height="28" rx="4" fill="#f2f7fa"/><text x="35" y="232" class="no" text-anchor="end">6</text><text x="47" y="232" class="pin">DC</text><path d="M151 226H233" stroke="#087d78" stroke-width="2"/><g fill="#087d78"><circle cx="151" cy="226" r="3.2"/><circle cx="233" cy="226" r="3.2"/></g><text x="333" y="232" class="pin" text-anchor="end">GPIO40</text></g>
+    <g id="lcd-7"><text x="35" y="260" class="no" text-anchor="end">7</text><text x="47" y="260" class="pin">CS</text><path d="M151 254H233" stroke="#087d78" stroke-width="2"/><g fill="#087d78"><circle cx="151" cy="254" r="3.2"/><circle cx="233" cy="254" r="3.2"/></g><text x="333" y="260" class="pin" text-anchor="end">GPIO41</text></g>
+    <g id="lcd-8"><rect x="14" y="267" width="332" height="28" rx="4" fill="#f2f7fa"/><text x="35" y="288" class="no" text-anchor="end">8</text><text x="47" y="288" class="pin">BL</text><path d="M151 282H233" stroke="#087d78" stroke-width="2"/><g fill="#087d78"><circle cx="151" cy="282" r="3.2"/><circle cx="233" cy="282" r="3.2"/></g><text x="333" y="288" class="pin" text-anchor="end">GPIO42</text></g>
+    <g id="lcd-9"><text x="35" y="316" class="no" text-anchor="end">9</text><text x="47" y="316" class="pin">NC</text><text x="193" y="316" class="label" text-anchor="middle">×</text><text x="333" y="316" class="pin" text-anchor="end">留空</text></g>
+    <g id="lcd-10"><rect x="14" y="323" width="332" height="28" rx="4" fill="#f2f7fa"/><text x="35" y="344" class="no" text-anchor="end">10</text><text x="47" y="344" class="pin">TP_RST</text><path d="M151 338H233" stroke="#6754be" stroke-width="2"/><g fill="#6754be"><circle cx="151" cy="338" r="3.2"/><circle cx="233" cy="338" r="3.2"/></g><text x="333" y="344" class="pin" text-anchor="end">GPIO17</text></g>
+    <g id="lcd-11"><text x="35" y="372" class="no" text-anchor="end">11</text><text x="47" y="372" class="pin">TP_INT</text><path d="M151 366H233" stroke="#6754be" stroke-width="2"/><g fill="#6754be"><circle cx="151" cy="366" r="3.2"/><circle cx="233" cy="366" r="3.2"/></g><text x="333" y="372" class="pin" text-anchor="end">GPIO14</text></g>
+    <g id="lcd-12"><rect x="14" y="379" width="332" height="28" rx="4" fill="#f2f7fa"/><text x="35" y="400" class="no" text-anchor="end">12</text><text x="47" y="400" class="pin">TP_SDA</text><path d="M151 394H233" stroke="#6754be" stroke-width="2"/><g fill="#6754be"><circle cx="151" cy="394" r="3.2"/><circle cx="233" cy="394" r="3.2"/></g><text x="333" y="400" class="pin" text-anchor="end">GPIO12</text></g>
+    <g id="lcd-13"><text x="35" y="428" class="no" text-anchor="end">13</text><text x="47" y="428" class="pin">TP_SCL</text><path d="M151 422H233" stroke="#6754be" stroke-width="2"/><g fill="#6754be"><circle cx="151" cy="422" r="3.2"/><circle cx="233" cy="422" r="3.2"/></g><text x="333" y="428" class="pin" text-anchor="end">GPIO13</text></g>
+    <text x="22" y="460" class="note">1–8 显示 ST7789　｜　10–13 触控 CST836U</text>
+    <text x="22" y="482" class="note">两组 SDA、SCL 分开接。9 脚始终留空。</text>
+  </g>
+  <g id="buttons" transform="translate(0 606)">
+    <rect x="8" width="344" height="216" rx="12" fill="#fff"/>
+    <path fill="#325377" d="M20 0H340Q352 0 352 12V39H8V12Q8 0 20 0Z"/>
+    <text x="22" y="26" class="section">02   四个常开按键   /   按下接地</text>
+    <path d="M264 64V166M264 115H288" class="bus"/><text x="333" y="121" class="pin" text-anchor="end">GND</text>
+    <g id="key-8"><text x="22" y="70" class="pin">GPIO8</text><path d="M94 64h42M226 64H264" class="wire"/><rect x="128" y="50" width="104" height="28" rx="6" fill="#dfefef"/><text x="180" y="70" class="label" text-anchor="middle">音量减</text><circle cx="264" cy="64" r="3.2" fill="#465668"/></g>
+    <g id="key-9"><text x="22" y="104" class="pin">GPIO9</text><path d="M94 98h42M226 98H264" class="wire"/><rect x="128" y="84" width="104" height="28" rx="6" fill="#dfefef"/><text x="180" y="104" class="label" text-anchor="middle">音量加</text><circle cx="264" cy="98" r="3.2" fill="#465668"/></g>
+    <g id="key-10"><text x="22" y="138" class="pin">GPIO10</text><path d="M94 132h42M226 132H264" class="wire"/><rect x="128" y="118" width="104" height="28" rx="6" fill="#dfefef"/><text x="180" y="138" class="label" text-anchor="middle">停止</text><circle cx="264" cy="132" r="3.2" fill="#465668"/></g>
+    <g id="key-11"><text x="22" y="172" class="pin">GPIO11</text><path d="M94 166h42M226 166H264" class="wire"/><rect x="128" y="152" width="104" height="28" rx="6" fill="#dfefef"/><text x="180" y="172" class="label" text-anchor="middle">话筒静音</text><circle cx="264" cy="166" r="3.2" fill="#465668"/></g>
+    <text x="22" y="200" class="note">各接一个 GPIO，另一端共用 GND。</text>
+  </g>
+  <g id="mic" transform="translate(0 832)">
+    <rect x="8" width="344" height="247" rx="12" fill="#fff"/>
+    <path fill="#155e61" d="M20 0H340Q352 0 352 12V39H8V12Q8 0 20 0Z"/>
+    <text x="22" y="26" class="section">03   麦克风   /   INMP441 接法示例</text>
+    <g id="mic-power"><text x="22" y="65" class="pin">VDD</text><path d="M151 59H233" stroke="#bb4b1b" stroke-width="2"/><g fill="#bb4b1b"><circle cx="151" cy="59" r="3.2"/><circle cx="233" cy="59" r="3.2"/></g><text x="333" y="65" class="pin" text-anchor="end">3V3</text></g>
+    <g id="mic-ground"><rect x="14" y="73" width="332" height="29" rx="4" fill="#f2f7fa"/><text x="22" y="94" class="pin">GND</text><path d="M151 88H233" stroke="#465668" stroke-width="2"/><g fill="#465668"><circle cx="151" cy="88" r="3.2"/><circle cx="233" cy="88" r="3.2"/></g><text x="333" y="94" class="pin" text-anchor="end">GND</text></g>
+    <g id="mic-ws"><text x="22" y="123" class="pin">WS</text><path d="M151 117H233" stroke="#087d78" stroke-width="2"/><g fill="#087d78"><circle cx="151" cy="117" r="3.2"/><circle cx="233" cy="117" r="3.2"/></g><text x="333" y="123" class="pin" text-anchor="end">GPIO4</text></g>
+    <g id="mic-sck"><rect x="14" y="131" width="332" height="29" rx="4" fill="#f2f7fa"/><text x="22" y="152" class="pin">SCK</text><path d="M151 146H233" stroke="#087d78" stroke-width="2"/><g fill="#087d78"><circle cx="151" cy="146" r="3.2"/><circle cx="233" cy="146" r="3.2"/></g><text x="333" y="152" class="pin" text-anchor="end">GPIO5</text></g>
+    <g id="mic-data"><text x="22" y="181" class="pin">SD / DOUT</text><path d="M151 175H233" stroke="#087d78" stroke-width="2"/><g fill="#087d78"><circle cx="151" cy="175" r="3.2"/><circle cx="233" cy="175" r="3.2"/></g><text x="333" y="181" class="pin" text-anchor="end">GPIO6</text></g>
+    <g id="mic-channel"><rect x="14" y="189" width="332" height="29" rx="4" fill="#f2f7fa"/><text x="22" y="210" class="pin">L/R</text><path d="M151 204H233" stroke="#465668" stroke-width="2"/><g fill="#465668"><circle cx="151" cy="204" r="3.2"/><circle cx="233" cy="204" r="3.2"/></g><text x="333" y="210" class="pin" text-anchor="end">GND</text></g>
+    <text x="22" y="235" class="note">L/R 接地选左声道。换型号先查模块资料。</text>
+  </g>
+  <g id="amplifier" transform="translate(0 1089)">
+    <rect x="8" width="344" height="301" rx="12" fill="#fff"/>
+    <path fill="#155e61" d="M20 0H340Q352 0 352 12V39H8V12Q8 0 20 0Z"/>
+    <text x="22" y="26" class="section">04   功放和喇叭   /   MAX98357A 示例</text>
+    <g id="amp-power"><text x="22" y="65" class="pin">VIN</text><path d="M151 59H233" stroke="#bb4b1b" stroke-width="2"/><g fill="#bb4b1b"><circle cx="151" cy="59" r="3.2"/><circle cx="233" cy="59" r="3.2"/></g><text x="333" y="65" class="pin" text-anchor="end">5V *</text></g>
+    <g id="amp-ground"><rect x="14" y="73" width="332" height="29" rx="4" fill="#f2f7fa"/><text x="22" y="94" class="pin">GND</text><path d="M151 88H233" stroke="#465668" stroke-width="2"/><g fill="#465668"><circle cx="151" cy="88" r="3.2"/><circle cx="233" cy="88" r="3.2"/></g><text x="333" y="94" class="pin" text-anchor="end">GND</text></g>
+    <g id="amp-data"><text x="22" y="123" class="pin">DIN</text><path d="M151 117H233" stroke="#1963a1" stroke-width="2"/><g fill="#1963a1"><circle cx="151" cy="117" r="3.2"/><circle cx="233" cy="117" r="3.2"/></g><text x="333" y="123" class="pin" text-anchor="end">GPIO7</text></g>
+    <g id="amp-bclk"><rect x="14" y="131" width="332" height="29" rx="4" fill="#f2f7fa"/><text x="22" y="152" class="pin">BCLK</text><path d="M151 146H233" stroke="#1963a1" stroke-width="2"/><g fill="#1963a1"><circle cx="151" cy="146" r="3.2"/><circle cx="233" cy="146" r="3.2"/></g><text x="333" y="152" class="pin" text-anchor="end">GPIO15</text></g>
+    <g id="amp-lrc"><text x="22" y="181" class="pin">LRC</text><path d="M151 175H233" stroke="#1963a1" stroke-width="2"/><g fill="#1963a1"><circle cx="151" cy="175" r="3.2"/><circle cx="233" cy="175" r="3.2"/></g><text x="333" y="181" class="pin" text-anchor="end">GPIO16</text></g>
+    <g id="amp-plus"><rect x="14" y="189" width="332" height="29" rx="4" fill="#f2f7fa"/><text x="22" y="210" class="pin">OUT+</text><path d="M151 204H233" stroke="#1963a1" stroke-width="2"/><g fill="#1963a1"><circle cx="151" cy="204" r="3.2"/><circle cx="233" cy="204" r="3.2"/></g><text x="333" y="210" class="pin" text-anchor="end">喇叭 +</text></g>
+    <g id="amp-minus"><text x="22" y="239" class="pin">OUT−</text><path d="M151 233H233" stroke="#1963a1" stroke-width="2"/><g fill="#1963a1"><circle cx="151" cy="233" r="3.2"/><circle cx="233" cy="233" r="3.2"/></g><text x="333" y="239" class="pin" text-anchor="end">喇叭 −</text></g>
+    <text x="22" y="264" class="note">* 先确认 5V 允许输出、功放支持且电流足够。</text>
+    <text x="22" y="287" class="warn">喇叭两端都不接地。切勿盲目短接 IN / OUT。</text>
+  </g>
+</svg>
