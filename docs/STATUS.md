@@ -1,6 +1,6 @@
 # 当前状态
 
-- 2026-12-31，固件 2.6.0，[c7f3eff](https://github.com/cylim76/xiaozhi-esp32/commit/c7f3eff)。Wi-Fi 旁的[公文包和库存表格](SOFTWARE.md#公文包和库存表格)支持点击查看错误、按语音编号选型号和查看垛位。已能查库存的 EnterpriseAI Server 可沿用。联调版本 `705c01e`，协议 `0.1.0-office-query.draft.1`。
+- 2026-12-31，固件 2.6.0，[4694072](https://github.com/cylim76/xiaozhi-esp32/commit/4694072)。Wi-Fi 旁的[公文包和库存表格](SOFTWARE.md#公文包和库存表格)支持点击查看错误、按语音编号选型号和查看垛位。用手指上下滑动实体屏列表，松手即停，取代库存自动翻页。当前大屏仅做过布局实验。已能查库存的 EnterpriseAI Server 可沿用。联调版本 `705c01e`，协议 `0.1.0-office-query.draft.1`。
 - 四键双语版构建、217 项宿主测试、4 项 CTest、浏览器回归与本机 HTTPS 合成数据联调通过。旧版收到现场反馈，能查库存，待机时偶发连接超时后自动恢复。新版缓解单次超时误报，网络延迟来源仍待查。没有操作实体设备或生产服务。
 - 下一步按[实机清单](TESTING.md#办公助手)核对待机复查、触控和语音选型号。保留原配置时请按[分段说明](korean-wake-test.md#构建和烧录)操作，核对分区并备份，勿用从 0 写入的合并镜像覆盖 NVS。
 - 2026-12-31 [逐小时天气](https://github.com/cylim76/xiaozhi-esp32/commit/88831f0) 和 [网页短句修复](https://github.com/cylim76/xiaozhi-esp32/commit/2d9a852) 已通过四键中韩双语触控版构建及[主机验证](TESTING.md#待机网页文字回归)。恢复网页短句原文发送，去掉附加的自我介绍说明。模拟验证云端拒绝后恢复待机、重发和超时。仍需在绑定的真实智能体上核实短句接受情况。见[网页文字对话](SOFTWARE.md#网页文字对话)。
