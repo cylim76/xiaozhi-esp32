@@ -4,6 +4,7 @@
 #include "robot_panel.h"
 #include "robot_schedule.h"
 
+#include <material_symbols.h>
 #include <cstring>
 
 #ifdef NDEBUG
@@ -255,7 +256,7 @@ int main(int argc, char**) {
                 [](void* context) {
                     auto& p = *static_cast<RobotPanel*>(context);
                     using View = RobotMirror::View;
-                    if (private_screen || p.code_visible())
+                    if (private_screen || p.code_visible() || p.inventory_visible())
                         return View::Private;
                     if (p.alert_visible())
                         return View::Reminder;
@@ -263,7 +264,9 @@ int main(int argc, char**) {
                         return View::Sleep;
                     if (p.network())
                         return View::Network;
-                    return p.drawer_open() ? View::Drawer : View::Main;
+                    if (p.drawer_open())
+                        return View::Drawer;
+                    return p.office_detail_visible() ? View::Office : View::Main;
                 },
                 &panel);
         }
@@ -580,6 +583,147 @@ int main(int argc, char**) {
             Tap(width / 2, height / 2);
             Tap(width / 2, height / 2);
             assert(last == A::Count);
+            state.muted_mic = false;
+            panel.Sync(state);
+            panel.Standby("请说：你好 / Hi ESP", face);
+            theme();
+            // Simulate the separate left-hand Wi-Fi label supplied by the base LCD.
+            auto* wifi = lv_label_create(lv_screen_active());
+            lv_obj_set_style_text_font(wifi, &font_material_symbols_30_4, 0);
+            lv_label_set_text(wifi, MATERIAL_SYMBOLS_WIFI);
+            lv_obj_align(wifi, LV_ALIGN_TOP_LEFT, 6, 5);
+            lv_obj_move_background(wifi);
+            office_inventory::Status status;
+            status.enabled = true;
+            status.configured = true;
+            status.device = "1234abcd";
+            auto badge = [&](const char* name, uint32_t rgb) {
+                status.state = name;
+                panel.UpdateOffice(status);
+                theme();
+                Advance(130);
+                lv_refr_now(nullptr);
+                assert(hardware[18 * width + 48] == lv_color_to_u16(lv_color_hex(rgb)));
+            };
+            status.detail = "TLS: check the server certificate and clock.";
+            badge("retrying", 0xffb829);
+            badge("offline", 0xff5656);
+            Capture("offline", i);
+            Tap(55, 22);
+            assert(panel.office_detail_visible() && !panel.drawer_open());
+            assert(label("ID  1234abcd\nTLS: check the server certificate and clock."));
+            assert(!panel.SwipeForecast({width - 20, height - 70}, {25, height - 70}));
+            Advance(100);
+            Capture("error", i);
+            status.detail.clear();
+            badge("pending", 0xffb829);
+            assert(label("Pending"));
+            Tap(width / 2, 110);
+            assert(!panel.office_detail_visible());
+            badge("approved", 0x19bd7e);
+            Capture("online", i);
+            status.last_error = "HTTP 503";
+            panel.UpdateOffice(status);
+            Tap(55, 20);
+            assert(label("ID  1234abcd\nLast error\nHTTP 503"));
+            status.last_was_check = true;
+            panel.UpdateOffice(status);
+            assert(label("ID  1234abcd\nLast check failed\nHTTP 503"));
+            Advance(20100);
+            assert(!panel.office_detail_visible());
+            status.last_error.clear();
+            badge("querying", 0x348aff);
+            assert(label("Checking stock") && !panel.showing_clock());
+            Capture("query", i);
+            panel.Inventory(
+                "在 2026-07-29 的 GERP 库存快照中找到 2 个型号。请回复编号。\n\n"
+                "1. SYN3160A\n2. SYN3160B",
+                true);
+            badge("approved", 0x19bd7e);
+            theme();
+            Advance(100);
+            assert(panel.inventory_visible() && !panel.showing_clock());
+            assert(label("1. SYN3160A") && label("2. SYN3160B") && label("2026-07-29"));
+            if (web) {
+                RobotMirror::Packet packet;
+                assert(web->Poll(0, packet) == RobotMirror::Result::Blocked && !packet.data);
+            } else {
+                Capture("candidates", i);
+            }
+            Advance(31000);
+            panel.Tick();
+            assert(panel.inventory_visible());
+            panel.Inventory(
+                "SYN3160B · 系统可用库存\n来源：GERP 测试，快照时间 2026-07-29T00:00:00+08:00。\n"
+                "系统可用合计 135。\nB3 · 仓库垛位：系统可用 135。\n"
+                "- 00-1-01-01-1（SYN） 区域 01 垛位 01-1：现存 84，系统可用 80，可装箱 80。\n"
+                "- 00-1-01-03-1（SYN）：现存 60，系统可用 55。",
+                false);
+            Advance(180);
+            assert(!label("1. SYN3160A") && label("SYN3160B"));
+            assert(label("1.") && label("00-1-01-01-1") && label("80"));
+            assert(label("2.") && label("00-1-01-03-1") && label("55"));
+            assert(label("Avail") && !label("84"));
+            assert(panel.pages() == 1);
+            if (!web)
+                Capture("result", i);
+            state.night = true;
+            panel.Sync(state);
+            theme();
+            Advance(180);
+            if (!web)
+                Capture("nightstock", i);
+            panel.Inventory(
+                "SYN3160B · 仓库找货\n来源：GERP 测试，快照时间 2026-07-29T00:00:00+08:00。\n"
+                "B3 · 仓库垛位：现存 8，系统可用 7。\n"
+                "- 04-1-DD-02-A（SYN）：现存 8，系统可用 7。",
+                false);
+            assert(label("Qty") && label("8") && !label("7") && !label("55"));
+            Advance(30100);
+            panel.Tick();
+            assert(!panel.inventory_visible() && panel.showing_clock());
+            state.night = false;
+            panel.Sync(state);
+            theme();
+            panel.Inventory(
+                "1. MODEL-1\n2. MODEL-2\n3. MODEL-3\n4. MODEL-4\n5. MODEL-5\n"
+                "6. MODEL-6\n7. MODEL-7\n8. MODEL-8\n9. MODEL-9\n10. MODEL-10",
+                true);
+            assert(panel.pages() >= 2 && panel.page() == 1);
+            if (!web) {
+                Tap(width - 20, height / 2);
+                assert(last == A::Next && panel.TurnPage(1) && panel.page() == 2);
+            }
+            Advance(90100);
+            panel.Tick();
+            assert(!panel.inventory_visible());
+            std::string many =
+                "SYN3160B-LONG-LONG-MODEL · 系统可用库存\n"
+                "来源：GERP 测试，快照时间 2026-07-29T00:00:00+08:00。\n"
+                "B3 · 仓库垛位：系统可用 135。";
+            for (int n = 0; n < 12; ++n)
+                many += "\n- 00-1-01-0" + std::to_string(n) + "-1（SYN）：现存 12，系统可用 10。";
+            panel.Inventory(many.c_str(), false);
+            theme();
+            assert(panel.page() == 1 && panel.pages() >= 2);
+            while (panel.TurnPage(1)) {
+            }
+            assert(label("12.") && label("00-1-01-011-1") && label("10"));
+            if (!web) {
+                Advance(100);
+                Capture("longstock", i);
+            }
+            panel.Inventory("TEST-123", false);
+            assert(label("TEST-123") && !label("12."));
+            badge("revoked", 0xff5656);
+            assert(!panel.inventory_visible());
+            status.enabled = false;
+            status.state = "off";
+            panel.UpdateOffice(status);
+            Advance(100);
+            Tap(55, 22);
+            assert(!panel.office_detail_visible());
+            lv_obj_delete(wifi);
             printf("PASS %d by %d rotation %d\n", width, height, i * 90);
         }
     }

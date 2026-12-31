@@ -9,7 +9,6 @@
 
 namespace {
 using A = PanelAction;
-constexpr int kHeader = 42;
 constexpr int kPadding = 8;
 constexpr int kGap = 6;
 constexpr int kMaxBytes = 4096;
@@ -163,6 +162,12 @@ void RobotPanel::Create(lv_obj_t* screen, const lv_font_t* icons, Handler handle
         lv_label_set_long_mode(line, LV_LABEL_LONG_CLIP);
     }
     meter_ = Box(subtitle_);
+    if (office_supported) {
+        heading_ = Label(subtitle_, "");
+        position_ = Label(subtitle_, "");
+        Visible(heading_, false);
+        Visible(position_, false);
+    }
     hint_ = Label(subtitle_, "");
     lv_obj_set_style_text_align(hint_, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(hint_, LV_LABEL_LONG_SCROLL_CIRCULAR);
@@ -174,6 +179,23 @@ void RobotPanel::Create(lv_obj_t* screen, const lv_font_t* icons, Handler handle
     Label(Button(alert_, nullptr, A::Later), "10 min");
     Label(Button(alert_, nullptr, A::Done), "OK");
     Visible(alert_, false);
+    if (office_supported) {
+        // Place a separate pointer target above the standard transparent status bar.
+        briefcase_ = Button(screen, nullptr, A::Count);
+        lv_obj_add_event_cb(briefcase_, Event, LV_EVENT_DRAW_MAIN, this);
+        Visible(briefcase_, false);
+        details_ = Button(screen, nullptr, A::Count);
+        auto* title = Label(details_, "");
+        lv_obj_align(title, LV_ALIGN_TOP_LEFT, 12, 7);
+        auto* body = Label(details_, "");
+        lv_obj_add_flag(details_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scroll_dir(details_, LV_DIR_VER);
+        lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
+        lv_obj_align(body, LV_ALIGN_TOP_LEFT, 12, 44);
+        auto* dismiss = Label(details_, MATERIAL_SYMBOLS_CLOSE, icons_);
+        lv_obj_align(dismiss, LV_ALIGN_TOP_RIGHT, -6, 5);
+        Visible(details_, false);
+    }
     gear_ = Button(screen, MATERIAL_SYMBOLS_SETTINGS, A::Count);
     shade_ = Button(screen, nullptr, A::Count);
     Fill(shade_, 0, LV_OPA_50);
@@ -252,6 +274,11 @@ void RobotPanel::Layout(int width, int height) {
     height_ = height;
     drawer_width_ = std::min(width, 248);
     int w = drawer_width_;
+    if (briefcase_) {
+        Place(briefcase_, 34, 0, 42, kHeader);
+        Place(details_, 6, kHeader, width - 12, height - kHeader - 6);
+        lv_obj_set_size(lv_obj_get_child(details_, 1), width - 36, LV_SIZE_CONTENT);
+    }
     Place(gear_, width - 44, 0, 44, kHeader);
     Place(code_, 0, 0, width, kHeader);
     Place(alert_, 0, kHeader, width, height - kHeader);
@@ -307,6 +334,8 @@ void RobotPanel::Theme() {
     Fill(Get(A::Speaker), state_.volume == 0 ? selected : key);
     Fill(Get(A::Night), dark ? selected : key);
     if (auto* office = Get(A::Office)) {
+        Fill(details_, dark ? 0x031109 : 0x12243c);
+        lv_obj_set_style_text_color(details_, lv_color_hex(dark ? 0x91f6a6 : 0xffffff), 0);
         Fill(office, state_.office ? selected : key);
         lv_label_set_text(lv_obj_get_child(office, 0),
                           chinese_labels_ ? (state_.office ? "办公助手   开" : "办公助手   关")
@@ -351,6 +380,8 @@ void RobotPanel::Sync(const PanelState& state) {
         state_.ssid = state.ssid;
         ShowNetwork();
     }
+    if (state.network || state.asleep || state.reminder_id)
+        ShowOfficeDetails(false);
     if (state.network || state.asleep)
         CloseDrawer();
     Visible(network_, state.network);
@@ -379,8 +410,11 @@ void RobotPanel::Sync(const PanelState& state) {
                         !state_.network);
     if (idle_changed)
         ShowPage();
-    if (repaint)
+    if (repaint) {
         Theme();
+        if (inventory_ && !idle_changed)
+            ShowPage();
+    }
 }
 
 void RobotPanel::ToggleDrawer(bool open) {
@@ -389,6 +423,7 @@ void RobotPanel::ToggleDrawer(bool open) {
     drawer_open_ = open;
     lv_anim_delete(drawer_, Slide);
     if (open) {
+        ShowOfficeDetails(false);
         Visible(shade_, true);
         active_time_ = lv_tick_get();
     }
@@ -418,14 +453,18 @@ void RobotPanel::Event(lv_event_t* e) {
     auto& p = *static_cast<RobotPanel*>(lv_event_get_user_data(e));
     auto* obj = lv_event_get_current_target_obj(e);
     if (lv_event_get_code(e) == LV_EVENT_DRAW_MAIN) {
-        if (obj == p.face_)
+        if (obj == p.briefcase_)
+            p.DrawBriefcase(lv_event_get_layer(e));
+        else if (obj == p.face_)
             p.DrawFace(lv_event_get_layer(e));
         else
             p.DrawHour(lv_event_get_layer(e), obj);
         return;
     }
     p.active_time_ = lv_tick_get();
-    if (obj == p.gear_) {
+    if (obj == p.briefcase_ || obj == p.details_) {
+        p.ShowOfficeDetails(obj == p.briefcase_ && !p.detail_open_);
+    } else if (obj == p.gear_) {
         p.ToggleDrawer(true);
     } else if (obj == p.shade_ || obj == p.close_) {
         p.ToggleDrawer(false);
@@ -470,7 +509,10 @@ void RobotPanel::Animate(lv_timer_t* t) {
         p.ShowCode(nullptr, 0);
     if (p.drawer_open_ && lv_tick_elaps(p.active_time_) >= 10000)
         p.ToggleDrawer(false);
-    if (p.drawer_open_ || p.state_.asleep || p.state_.network || (p.state_.idle && p.text_.empty()))
+    if (p.detail_open_ && lv_tick_elaps(p.detail_time_) >= 20000)
+        p.ShowOfficeDetails(false);
+    if (p.detail_open_ || p.inventory_ || p.drawer_open_ || p.state_.asleep || p.state_.network ||
+        (p.state_.idle && p.text_.empty()))
         return;
     const bool blink = !p.state_.speaking && lv_tick_get() % 4800 < 150;
     if (p.state_.speaking || p.blink_ != blink) {
@@ -539,14 +581,23 @@ void RobotPanel::Emotion(const char* name) {
     lv_obj_invalidate(face_);
 }
 
-void RobotPanel::ShowPreview(bool visible) { Visible(face_, !visible); }
+void RobotPanel::ShowPreview(bool visible) {
+    preview_ = visible;
+    Visible(face_, !visible && !inventory_ && !querying_);
+}
 
 void RobotPanel::Message(const char* text) {
+    inventory_ = false;
+    stock_.clear();
+    SetText(text, kMaxBytes);
+}
+
+void RobotPanel::SetText(const char* text, size_t limit) {
     if (!text)
         text = "";
-    size_t n = strnlen(text, kMaxBytes + 1);
-    if (n > kMaxBytes) {
-        n = kMaxBytes - 3;
+    size_t n = strnlen(text, limit + 1);
+    if (n > limit) {
+        n = limit - 3;
         while (n && (text[n] & 0xc0) == 0x80)
             --n;
         text_.assign(text, n);
@@ -568,8 +619,14 @@ void RobotPanel::HideSubtitles(bool hide) {
 void RobotPanel::Paginate() {
     starts_.clear();
     // Break once with LVGL's UTF-8 rules. Each visual line gets its own non-wrapping label.
-    const int line = lv_font_get_line_height(font_) + 4;
-    rows_ = std::clamp((height_ - kHeader - 68) / line, 1, 3);
+    const int line = lv_font_get_line_height(font_);
+    rows_ = inventory_ ? std::clamp((height_ - kHeader - 40) / line, 1, int(captions_.size()))
+                       : std::clamp((height_ - kHeader - 68) / (line + 4), 1, 3);
+    if (!stock_.empty()) {
+        rows_ = std::max(1, rows_ - 1);  // Repeat the column headings on every page.
+        page_ = 0;
+        return ShowPage();
+    }
     lv_text_attributes_t attrs{};
     attrs.max_width = width_ - 2 * kPadding - 4;
     attrs.letter_space = lv_obj_get_style_text_letter_space(captions_[0], LV_PART_MAIN);
@@ -600,9 +657,9 @@ void RobotPanel::PageForecast(int direction) {
 
 bool RobotPanel::SwipeForecast(lv_point_t start, lv_point_t end) {
     const int dx = end.x - start.x;
-    if (!showing_clock() || drawer_open_ || state_.asleep || state_.network || alert_visible() ||
-        !lv_obj_is_visible(forecast_) || !lv_obj_hit_test(forecast_, &start) || std::abs(dx) < 24 ||
-        std::abs(dx) <= std::abs(end.y - start.y))
+    if (!showing_clock() || detail_open_ || drawer_open_ || state_.asleep || state_.network ||
+        alert_visible() || !lv_obj_is_visible(forecast_) || !lv_obj_hit_test(forecast_, &start) ||
+        std::abs(dx) < 24 || std::abs(dx) <= std::abs(end.y - start.y))
         return false;
     PageForecast(dx < 0 ? 1 : -1);
     return true;
@@ -639,8 +696,13 @@ void RobotPanel::UpdateTicker() {
 
 void RobotPanel::ShowPage() {
     const bool standby = showing_clock();
-    for (auto* label : captions_)
-        Visible(label, false);
+    for (size_t i = 0; i < captions_.size(); ++i) {
+        Visible(captions_[i], false);
+        if (numbers_[i]) {
+            Visible(numbers_[i], false);
+            Visible(amounts_[i], false);
+        }
+    }
     Visible(forecast_, standby);
     Visible(meter_, !standby && pages() > 1);
     if (!standby)
@@ -648,6 +710,25 @@ void RobotPanel::ShowPage() {
     Visible(alert_, state_.idle && state_.reminder_id && text_.empty() && !state_.asleep &&
                         !state_.network);
     lv_obj_invalidate(face_);
+    Visible(face_, !inventory_ && !preview_ && !querying_);
+    if (heading_) {
+        Visible(heading_, inventory_ || querying_);
+        Visible(position_, inventory_);
+    }
+    if (querying_ && !inventory_) {
+        Visible(subtitle_, true);
+        Visible(meter_, false);
+        Place(subtitle_, 0, kHeader, width_, height_ - kHeader);
+        lv_label_set_text(heading_, chinese_labels_ ? "正在查询库存" : "Checking stock");
+        lv_obj_set_width(heading_, LV_SIZE_CONTENT);
+        lv_obj_set_style_text_color(heading_, lv_color_hex(palette().text), 0);
+        lv_obj_center(heading_);
+        return;
+    }
+    if (inventory_) {
+        ShowInventoryPage();
+        return;
+    }
     if (standby) {
         const int h = std::clamp<int>(lv_font_get_line_height(font_) + 8, 32, 40);
         const int height = height_ - kHeader - h;
@@ -687,6 +768,10 @@ void RobotPanel::ShowPage() {
                (text_[end - 1] == '\r' || text_[end - 1] == '\n' || text_[end - 1] == ' '))
             --end;
         auto* label = captions_[i];
+        lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
+        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_bg_opa(label, LV_OPA_TRANSP, 0);
+        lv_obj_remove_local_style_prop(label, LV_STYLE_TEXT_COLOR, 0);
         lv_obj_set_size(label, width_ - 2 * kPadding, row_height);
         lv_label_set_text(label, text_.substr(off, end - off).c_str());
         lv_obj_align(label, LV_ALIGN_TOP_MID, 0, top + i * row_height);
@@ -709,7 +794,9 @@ bool RobotPanel::TurnPage(int delta) {
 }
 
 void RobotPanel::Tick() {
-    if (!state_.asleep && !drawer_open_ && !state_.network && page() < pages() &&
-        lv_tick_elaps(page_time_) >= 4500)
+    if (inventory_ && lv_tick_elaps(inventory_time_) >= (candidates_ ? 90000u : 30000u))
+        Message("");
+    if (!state_.asleep && !drawer_open_ && !detail_open_ && !state_.network && page() < pages() &&
+        lv_tick_elaps(page_time_) >= (inventory_ ? 6000u : 4500u))
         TurnPage(1);
 }

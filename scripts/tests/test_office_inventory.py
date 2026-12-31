@@ -60,18 +60,21 @@ bool RecordingBusy() { return false; }
 }
 int64_t now = 1;
 int64_t esp_timer_get_time() { return now; }
-std::string screen;
+std::string screen, screen_role;
+bool wifi = true;
 struct Board {
     static Board& GetInstance() { static Board b; return b; }
-    bool IsConnected() { return true; }
+    bool IsConnected() { return wifi; }
     std::string GetUuid() { return "fixture-00000010"; }
     int GetDeviceState() { return kDeviceStateIdle; }
     bool IsCriticalActionActive() { return false; }
     Board* GetDisplay() { return this; }
-    void SetChatMessage(const char*, const char* s) { screen = s; }
+    void SetChatMessage(const char* role, const char* s) { screen_role = role; screen = s; }
+    void RefreshControls() {}
     void Schedule(auto fn) { fn(); }
 };
 using Application = Board;
+using TextChatServer = Board;
 using WifiManager = Board;
 struct PropertyList {
     std::string message;
@@ -89,8 +92,21 @@ constexpr char kUnreachable[] = "offline";
 using namespace office_settings;
 """ + section("Profile ReadProfile()", "std::string NewCredential") + r"""
 std::string NewCredential() { return std::string(43, 'A'); }
+std::string simulate;
+int checks = 0;
 std::expected<CJsonUniquePtr, std::string> Post(const Profile& profile, const char* path,
-        const char*, std::span<const char> body) {
+        const char*, std::span<const char> body, const std::string* = nullptr, bool* retryable = nullptr) {
+    if (!simulate.empty()) {
+        assert(retryable && std::string_view(path) == "/api/devices/register");
+        ++checks;
+        if (simulate == "timeout") {
+            *retryable = true;
+            return std::unexpected("连接服务器超时");
+        }
+        if (simulate == "certificate")
+            return std::unexpected("HTTPS 证书验证失败");
+        return CJsonUniquePtr(cJSON_Parse(simulate.c_str()));
+    }
     if (profile.address == "https://down.example") return std::unexpected("unreachable");
     assert(profile.address == "https://test.example");
     assert(profile.credential == std::string(43, 'A'));
@@ -115,7 +131,33 @@ int main() {
     now += 6000000;
     RefreshEnrollment();
     assert(ReadStatus().state == "approved");
+    // Exercise the live status timers without adding calls to the HTTPS fixture.
+    simulate = "timeout";
+    now += 61000000;
+    RefreshEnrollment();
+    assert(ReadStatus().state == "retrying" && ReadStatus().last_was_check);
+    now += 4900000;
+    RefreshEnrollment();
+    assert(ReadStatus().state == "retrying");
+    now += 100000;
+    RefreshEnrollment();
+    assert(ReadStatus().state == "offline" && flash == original);
+    assert(ReadStatus().detail == "连接服务器超时" && checks == 2);
+    simulate = R"({"protocol_version":"0.1.0-device.draft.1","status":"approved","device_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})";
+    now += 14900000;
+    RefreshEnrollment();
+    assert(ReadStatus().state == "offline" && checks == 2);
+    now += 100000;
+    RefreshEnrollment();
+    assert(ReadStatus().state == "approved" && ReadStatus().last_error == "连接服务器超时");
+    simulate = "certificate";
+    now += 61000000;
+    RefreshEnrollment();
+    assert(ReadStatus().state == "offline" && checks == 4 && flash == original);
+    simulate.clear();
     auto first = Lookup(q);
+    assert(ReadStatus().last_error.empty());
+    assert(screen_role == "office_candidates");
     assert(first && first->find("SYN3160B") != std::string::npos);
     assert(!Toggle() && !Lookup(q));
     assert(!Toggle());
@@ -124,9 +166,15 @@ int main() {
     assert(!ReadStatus().speak && ReadStatus().enabled);
     auto detail = Lookup({"第二个"});
     assert(detail && detail->find("04-1-DD-02-A") == std::string::npos);
+    assert(screen_role == "office_inventory");
     assert(screen.find("04-1-DD-02-A") != std::string::npos);
     now += 61000000;
     RefreshEnrollment();
+    assert(ReadStatus().state == "revoked" && !Lookup(q));
+    wifi = false;
+    now += 61000000;
+    RefreshEnrollment();
+    wifi = true;
     assert(ReadStatus().state == "revoked" && !Lookup(q));
     assert(Configure(false, "", "", "", false, false, false));
     assert(!ReadStatus().enabled && HasAddress());
@@ -157,10 +205,10 @@ class OfficeInventoryTest(unittest.TestCase):
             def approval(state):
                 return dict(protocol_version="0.1.0-device.draft.1", device_id="a"*32, status=state)
 
-            def result(answer):
-                return dict(protocol_version="0.1.0-office-query.draft.1", status="ok", answer=answer)
+            def result(answer, status="ok"):
+                return dict(protocol_version="0.1.0-office-query.draft.1", status=status, answer=answer)
 
-            responses = [approval("pending"), approval("approved"), result("1. SYN3160A 2. SYN3160B"),
+            responses = [approval("pending"), approval("approved"), result("1. SYN3160A\n2. SYN3160B", "choose_model"),
                          approval("approved"), result("04-1-DD-02-A"), approval("revoked")]
             run = subprocess.run([exe], text=True, check=True, stdout=subprocess.PIPE, timeout=10,
                                  input="".join(json.dumps(item) + "\n" for item in responses))

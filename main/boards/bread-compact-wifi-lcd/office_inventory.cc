@@ -18,6 +18,7 @@
 #include "office_settings.h"
 #include "office_usb.h"
 #include "settings.h"
+#include "text_chat_server.h"
 
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
@@ -144,7 +145,7 @@ std::string_view Field(const cJSON* object, const char* name) {
 using HttpHandle = std::unique_ptr<std::remove_pointer_t<esp_http_client_handle_t>,
                                       decltype(&esp_http_client_cleanup)>;
 
-HttpHandle OpenClient(const Profile& profile, const std::string& url,
+HttpHandle OpenClient(const Profile& profile, const std::string& url, int timeout_ms,
                       http_event_handle_cb on_event = nullptr, void* user_data = nullptr) {
     esp_http_client_config_t config{};
     config.url = url.c_str();
@@ -153,7 +154,7 @@ HttpHandle OpenClient(const Profile& profile, const std::string& url,
         config.crt_bundle_attach =
             profile.pin.empty() ? esp_crt_bundle_attach : AttachPinnedVerifier;
     config.disable_auto_redirect = true;
-    config.timeout_ms = url.ends_with("/api/devices/register") ? 5000 : 16000;
+    config.timeout_ms = timeout_ms;
     config.event_handler = on_event;
     config.user_data = user_data;
     HttpHandle http(esp_http_client_init(&config), esp_http_client_cleanup);
@@ -177,12 +178,23 @@ bool ValidId(std::string_view id) {
 }
 
 std::expected<CJsonUniquePtr, std::string> Post(const Profile& profile, const char* path,
-                                              const char* content_type, std::span<const char> body,
-                                              const std::string* selection = nullptr) {
+                                                const char* content_type,
+                                                std::span<const char> body,
+                                                const std::string* selection = nullptr,
+                                                bool* retryable = nullptr) {
+    auto temporary = [retryable](std::string message) {
+        if (retryable)
+            *retryable = true;
+        return std::unexpected(std::move(message));
+    };
     const auto url = profile.address + path;
-    const auto http = OpenClient(profile, url);
+    // Give background checks more time for a fresh TLS handshake on a sleeping WLAN.
+    // Keep interactive pairing and inventory requests on their original timeouts.
+    const int timeout_ms =
+        url.ends_with("/api/devices/register") ? (retryable ? 8000 : 5000) : 16000;
+    const auto http = OpenClient(profile, url, timeout_ms);
     if (!http) {
-        return std::unexpected(kUnreachable);
+        return temporary("无法创建网络请求，请检查设备剩余内存。");
     }
     const auto handle = http.get();
     esp_http_client_set_header(handle, "Content-Type", content_type);
@@ -202,30 +214,38 @@ std::expected<CJsonUniquePtr, std::string> Post(const Profile& profile, const ch
         if (pin_mismatch)
             return std::unexpected("服务器证书与已保存的指纹不一致，请向管理员核对新证书。");
         if (tls == ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME)
-            return std::unexpected("服务器域名解析失败，请核对域名和 DNS。");
-        if (profile.address.starts_with("https://") && (flags || error))
-            return std::unexpected(
-                "HTTPS 验证失败，请检查日期、域名及证书链。私有证书请核对指纹。");
+            return temporary("服务器域名解析失败，请核对域名和 DNS。");
+        if (flags)
+            return std::unexpected("HTTPS 证书验证失败，请检查日期、域名及证书链。");
         if (tls == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT ||
             esp_http_client_get_errno(handle) == ETIMEDOUT)
-            return std::unexpected("连接服务器超时，请检查网络与端口。");
-        return std::unexpected("无法连接 EnterpriseAI Server，请检查地址、端口和网络。");
+            return temporary("连接服务器超时，请检查网络与端口。");
+        if (profile.address.starts_with("https://") && error)
+            return temporary("HTTPS 握手失败，请检查网络和服务器。");
+        return temporary("无法连接 EnterpriseAI Server，请检查地址、端口和网络。");
     }
     for (size_t sent = 0; sent < body.size();) {
         const auto count = esp_http_client_write(
             handle, body.data() + sent, std::min<size_t>(4096, body.size() - sent));
         if (count <= 0)
-            return std::unexpected("向库存服务发送请求失败，请检查网络连接。");
+            return temporary("向库存服务发送请求失败，请检查网络连接。");
         sent += count;
     }
     const auto length = esp_http_client_fetch_headers(handle);
     const auto status = esp_http_client_get_status_code(handle);
+    // A proxy can return plain HTML on failure. Keep the actual HTTP status for diagnosis.
+    if (status == 401)
+        return std::unexpected("HTTP 401 设备凭据无效，请重新登记。");
+    if (status == 403)
+        return std::unexpected("HTTP 403 请检查办公小智授权和接入方式。");
+    if (retryable && (status == 429 || status >= 500))
+        return temporary("HTTP " + std::to_string(status) + " 服务器忙或暂不可用。");
     if (status == 404)
         return std::unexpected("服务器缺少此接口，请核对 API 地址并更新 EnterpriseAI Server。");
     if (status >= 300 && status < 400)
         return std::unexpected("服务器返回了重定向，请填写最终 API 地址。");
     if (length < 0 || length > kMaxResponse || status < 100)
-        return std::unexpected("未收到有效响应头，请检查服务器与连接超时。");
+        return temporary("未收到有效响应头，请检查服务器与连接超时。");
     std::string response;
     char block[512];
     const auto deadline = esp_timer_get_time() + 18'000'000;
@@ -234,7 +254,7 @@ std::expected<CJsonUniquePtr, std::string> Post(const Profile& profile, const ch
         if (count < 0 || static_cast<size_t>(count) > kMaxResponse - response.size() ||
             (count == 0 && !esp_http_client_is_complete_data_received(handle)) ||
             esp_timer_get_time() >= deadline) {
-            return std::unexpected("库存服务器响应不完整或过大。");
+            return temporary("库存服务器响应不完整或过大。");
         }
         response.append(block, count);
     } while (!esp_http_client_is_complete_data_received(handle));
@@ -248,10 +268,6 @@ std::expected<CJsonUniquePtr, std::string> Post(const Profile& profile, const ch
     }
     if (status != 200) {
         const auto message = Field(cJSON_GetObjectItemCaseSensitive(json.get(), "error"), "message");
-        if (status == 403)
-            return std::unexpected("请检查办公小智授权状态和服务器接入方式。");
-        if (status == 401)
-            return std::unexpected("设备凭据无效，请重新登记。");
         return std::unexpected(message.empty() ? "企业库存请求失败。" : std::string(message.substr(0, 240)));
     }
     return json;
@@ -268,9 +284,13 @@ struct Enrollment {
     std::string state, id;
 };
 
-static std::expected<Enrollment, std::string> Register(const Profile& profile) {
-    if (!WifiManager::GetInstance().IsConnected())
-        return std::unexpected(kUnreachable);
+static std::expected<Enrollment, std::string> Register(const Profile& profile,
+                                                       bool* retryable = nullptr) {
+    if (!WifiManager::GetInstance().IsConnected()) {
+        if (retryable)
+            *retryable = true;
+        return std::unexpected("小智的 Wi-Fi 已断开，请先联网。");
+    }
     const auto uuid = Board::GetInstance().GetUuid();
     const auto name = "小智 " + uuid.substr(uuid.size() > 8 ? uuid.size() - 8 : 0);
     CJsonUniquePtr payload(cJSON_CreateObject());
@@ -283,7 +303,7 @@ static std::expected<Enrollment, std::string> Register(const Profile& profile) {
         return std::unexpected("无法准备办公设备登记。");
     }
     const auto reply = Post(profile, "/api/devices/register", "application/json",
-                            {json.get(), std::string_view(json.get()).size()});
+                            {json.get(), std::string_view(json.get()).size()}, nullptr, retryable);
     if (!reply) {
         return std::unexpected(reply.error());
     }
@@ -314,6 +334,8 @@ Status ReadStatus() {
 
 static void ApplyEnabled(bool enabled) {
     ++revision;
+    current.last_error.clear();
+    current.last_was_check = false;
     current.enabled = enabled;
     current.state = !enabled ? "off" : current.configured ? "connecting" : "usb";
     current.detail.clear();
@@ -474,20 +496,29 @@ void RefreshEnrollment() {
     }
     if (office_usb::RecordingBusy())
         return;
-    const auto reply = Register(profile);
+    bool retryable = false;
+    const auto reply = Register(profile, &retryable);
     std::lock_guard lock(mutex);
     if (ticket != revision)
         return;
     if (reply) {
         UpdateEnrollment(*reply);
     } else {
-        current.state = "offline";
-        current.detail = reply.error();
-        refresh_at = esp_timer_get_time() + 15000000;
+        // Keep pending/revoked authoritative until the server explicitly changes them.
+        // Never replay a user's query or a selection. Only re-check device authorization.
+        const bool retry = retryable && current.state == "approved";
+        if (current.state != "pending" && current.state != "revoked") {
+            current.state = retry ? "retrying" : "offline";
+            current.detail = reply.error();
+        }
+        current.last_was_check = true;
+        current.last_error = reply.error();
+        refresh_at = esp_timer_get_time() + (retry ? 5000000 : 15000000);
     }
 }
 
-std::expected<std::string, std::string> Ask(const Profile& profile, const std::string& message) {
+std::expected<std::string, std::string> Ask(const Profile& profile, const std::string& message,
+                                            bool& candidates) {
     CJsonUniquePtr payload(cJSON_CreateObject());
     if (!payload || !cJSON_AddStringToObject(payload.get(), "message", message.c_str()) ||
         (!profile.model.empty() &&
@@ -505,6 +536,7 @@ std::expected<std::string, std::string> Ask(const Profile& profile, const std::s
     if (Field(root, "protocol_version") != "0.1.0-office-query.draft.1" || answer.empty() ||
         answer.size() > 9000)
         return std::unexpected("库存返回内容或接口版本无效。");
+    candidates = Field(root, "status") == "choose_model";
     return std::string(answer);
 }
 
@@ -530,7 +562,10 @@ ToolResult Lookup(const PropertyList& args) {
         current.state = "querying";
         current.detail = "正在查询库存";
     }
-    const auto result = Ask(profile, args["message"].value<std::string>());
+    // A lookup can complete between two periodic status ticks.
+    Application::GetInstance().Schedule([] { TextChatServer::GetInstance().RefreshControls(); });
+    bool candidates = false;
+    const auto result = Ask(profile, args["message"].value<std::string>(), candidates);
     bool speak;
     {
         std::lock_guard lock(mutex);
@@ -538,21 +573,28 @@ ToolResult Lookup(const PropertyList& args) {
             return std::unexpected("办公助手设置已变更，本次查询已取消。");
         if (!result) {
             current.state = "error";
+            current.last_was_check = false;
+            current.last_error = result.error();
             current.detail = result.error();
             refresh_at = esp_timer_get_time() + 5000000;
             return std::unexpected(result.error());
         }
         speak = current.speak;
         current.state = "approved";
+        current.last_error.clear();
+        current.last_was_check = false;
         current.detail.clear();
+        refresh_at = esp_timer_get_time() + 60000000;
     }
-    Application::GetInstance().Schedule([ticket, text = *result] {
+    Application::GetInstance().Schedule([ticket, candidates, text = *result] {
         {
             std::lock_guard lock(mutex);
             if (ticket != revision)
                 return;
         }
-        Board::GetInstance().GetDisplay()->SetChatMessage("office_inventory", text.c_str());
+        Board::GetInstance().GetDisplay()->SetChatMessage(
+            candidates ? "office_candidates" : "office_inventory", text.c_str());
+        TextChatServer::GetInstance().RefreshControls();
     });
     // In display-only mode the cloud receives no inventory values to narrate.
     if (!speak)
@@ -658,7 +700,7 @@ static bool PlayPart(const Profile& profile, const std::string& speech_id, uint8
         return ESP_OK;
     };
     const auto url = profile.address + "/api/office/inventory/speech";
-    const auto http = OpenClient(profile, url, on_event, &pcm_reply);
+    const auto http = OpenClient(profile, url, 16000, on_event, &pcm_reply);
     if (!http) {
         return false;
     }

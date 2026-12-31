@@ -9,7 +9,7 @@ set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "")
 set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "")
 set(CONFIG_LV_USE_THORVG_INTERNAL OFF CACHE BOOL "")
 add_subdirectory("${ROOT}/managed_components/lvgl__lvgl" lvgl)
-add_executable(panel_test panel_test.cc "${BOARD}/robot_panel.cc" "${BOARD}/robot_mirror.cc" "${BOARD}/robot_clock_face.cc"
+add_executable(panel_test panel_test.cc "${BOARD}/robot_panel.cc" "${BOARD}/robot_office_view.cc" "${BOARD}/robot_mirror.cc" "${BOARD}/robot_clock_face.cc"
     "${FONTS}/src/font_material_symbols_30_4.c"
     "${FONTS}/src/font_noto_sans_basic_20_4.c")
 target_include_directories(panel_test PRIVATE "${BOARD}" "${FONTS}/include")

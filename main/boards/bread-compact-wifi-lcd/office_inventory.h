@@ -1,19 +1,14 @@
 #ifndef OFFICE_INVENTORY_H
 #define OFFICE_INVENTORY_H
 
-#include <expected>
 #include <cstdint>
+#include <expected>
 #include <span>
 #include <string>
+#include "office_status.h"
 
 namespace office_inventory {
 
-struct Status {
-    bool enabled = false;
-    bool configured = false;
-    bool speak = true;
-    std::string state, device, detail;
-};
 void RegisterTool();
 void Restore();
 Status ReadStatus();

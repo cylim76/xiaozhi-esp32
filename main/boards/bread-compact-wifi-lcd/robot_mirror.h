@@ -10,7 +10,7 @@
 // packet run under the LVGL lock. A second pointer leaves the physical I2C input intact.
 class RobotMirror {
 public:
-    enum class View { Main, Drawer, Network, Sleep, Reminder, Private };
+    enum class View { Main, Drawer, Network, Sleep, Reminder, Office, Private };
     using ReadView = View (*)(void*);
     enum class Result { Frame, Pending, Unchanged, Blocked, Stale, Busy, Unsupported };
     static bool IsVirtualPointer(lv_indev_t* input) {

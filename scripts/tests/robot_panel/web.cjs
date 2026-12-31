@@ -8,9 +8,10 @@ async function testOffice(page, el, waitText) {
     const saves = [];
     let enabled = false, configured = false;
     let fail = true, codes = 0, reads = 0;
-    let speak=true, approved=false;
+    let speak=true, approved=false, retrying=false;
     const status = () => ({office:true, enabled, configured, speak, device:configured?'1234abcd':'',
-        state:enabled ? (approved ? 'approved' : 'pending') : 'off'});
+        state:enabled ? (retrying ? 'retrying' : approved ? 'approved' : 'pending') : 'off',
+        detail:retrying ? 'DNS' : '',last_error:approved ? 'DNS' : '',last_was_check:true});
     await page.route('**/api/inventory/config', async route => {
         const request = route.request();
         assert.equal(request.headers()['x-robot-screen'], '1');
@@ -85,8 +86,12 @@ async function testOffice(page, el, waitText) {
     assert(enabled && configured && await toggle.isChecked());
     assert.equal(saves[1].address,'https://office.example/api/');
     assert.equal(await el('inventoryAddress').inputValue(),'');
+    retrying=true;
+    await waitText('officeSummary','正在重试 · 编号 1234abcd · DNS');
+    retrying=false;
     approved=true;
     await waitText('officeSummary','已批准');
+    await waitText('officeSummary','最近一次连接检查失败 · DNS');
     assert(reads >= 2);
     fail = true;
     await el('inventoryAddress').fill('https://new.example');

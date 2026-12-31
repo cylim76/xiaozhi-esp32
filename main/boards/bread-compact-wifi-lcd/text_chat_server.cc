@@ -592,12 +592,14 @@ const officeSpeak = document.querySelector('#officeSpeak');
 const officeSummary = document.querySelector('#officeSummary');
 let inventoryState = null, inventoryBusy = false, officeEdited = false, officeEpoch = 0;
 function officeStatus(state) {
-    const names = {off:'已关闭',connecting:'正在连接',approved:'已连接 · 已批准',
+    const names = {off:'已关闭',connecting:'正在连接',retrying:'正在重试',approved:'已连接 · 已批准',
         pending:'已连接 · 等待批准',revoked:'授权已撤销',offline:'连接异常',error:'查询失败',
         querying:'正在查询库存',usb:'仅 USB Bridge'};
     const parts = [names[state.state] || (state.enabled ? '已开启' : '已关闭')];
     if (state.device) parts.push('编号 ' + state.device);
-    if (state.detail && ['offline','error'].includes(state.state)) parts.push(state.detail);
+    if (state.detail && ['retrying','offline','error'].includes(state.state)) parts.push(state.detail);
+    if (state.last_error && state.state==='approved')
+        parts.push((state.last_was_check ? '最近一次连接检查失败' : '上次查询失败') + ' · ' + state.last_error);
     officeSummary.textContent = parts.join(' · ');
     officeSummary.hidden = !state.office;
 }
@@ -2106,6 +2108,10 @@ esp_err_t TextChatServer::InventoryConfigHandler(httpd_req_t* req) {
     cJSON_AddStringToObject(response.get(), "state", state.state.c_str());
     cJSON_AddStringToObject(response.get(), "device", state.device.c_str());
     cJSON_AddStringToObject(response.get(), "detail", state.detail.c_str());
+    if (state.state == "approved" && !state.last_error.empty()) {
+        cJSON_AddStringToObject(response.get(), "last_error", state.last_error.c_str());
+        cJSON_AddBoolToObject(response.get(), "last_was_check", state.last_was_check);
+    }
 #else
     cJSON_AddStringToObject(response.get(), "address", home_inventory::ServerAddress().c_str());
 #endif

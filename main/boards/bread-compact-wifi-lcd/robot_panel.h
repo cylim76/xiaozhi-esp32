@@ -1,10 +1,12 @@
 #pragma once
 
 #include <lvgl.h>
+#include "office_status.h"
 #include "robot_clock_face.h"
 
 #include <array>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // All methods run with the LVGL lock held. Actions leave LVGL via Application::Schedule.
@@ -60,7 +62,7 @@ public:
     struct Palette {
         uint32_t bg, text;
     };
-    bool showing_clock() const { return state_.idle && text_.empty() && !hidden_; }
+    bool showing_clock() const { return state_.idle && text_.empty() && !hidden_ && !querying_; }
     Palette palette() const {
         if (state_.night)
             return {0, 0x91f6a6};
@@ -74,6 +76,10 @@ public:
     void Layout(int width, int height);
     void Sync(const PanelState& state);
     void Message(const char* text);
+    void UpdateOffice(const office_inventory::Status& status);
+    void Inventory(const char* text, bool candidates);
+    bool inventory_visible() const { return inventory_; }
+    bool office_detail_visible() const { return detail_open_; }
     void Remove(const char* text);
     void Emotion(const char* name);
     void ShowPreview(bool visible);
@@ -90,7 +96,8 @@ public:
     bool ready() const { return face_ != nullptr; }
     int page() const { return pages() ? page_ + 1 : 0; }
     int pages() const {
-        return hidden_ ? 0 : (static_cast<int>(starts_.size()) + rows_ - 1) / rows_;
+        const int count = stock_.empty() ? starts_.size() : stock_.size();
+        return (hidden_ && !inventory_) ? 0 : (count + rows_ - 1) / rows_;
     }
     void CloseDrawer();
     ~RobotPanel();
@@ -99,6 +106,16 @@ private:
     static void Event(lv_event_t* e);
     static void Animate(lv_timer_t* t);
     void DrawFace(lv_layer_t* layer);
+    void DrawBriefcase(lv_layer_t* layer);
+    void ShowOfficeDetails(bool open);
+    static constexpr int kHeader = 42;
+    struct StockRow {
+        std::string locator, quantity;
+    };
+    void ShowInventoryPage();
+    void ShowStockRows();
+    bool ParseStock(std::string_view answer, std::string& model);
+    void SetText(const char* text, size_t limit);
     void DrawClock(lv_layer_t* layer);
     void DrawHour(lv_layer_t* layer, lv_obj_t* cell);
     int ForecastColumns() const { return width_ > height_ ? 5 : 4; }
@@ -114,7 +131,16 @@ private:
     std::array<lv_obj_t*, static_cast<size_t>(PanelAction::Count)> buttons_{};
     lv_obj_t* forecast_ = nullptr;
     lv_obj_t *face_ = nullptr, *subtitle_ = nullptr, *meter_ = nullptr;
-    std::array<lv_obj_t*, 3> captions_{};
+    std::array<lv_obj_t*, 9> captions_{};
+    lv_obj_t *briefcase_ = nullptr, *details_ = nullptr;
+    lv_obj_t *heading_ = nullptr, *position_ = nullptr;
+    office_inventory::Status office_status_;
+    uint32_t office_color_ = 0, detail_time_ = 0, inventory_time_ = 0;
+    bool preview_ = false, detail_open_ = false, inventory_ = false, candidates_ = false;
+    std::string snapshot_;
+    std::vector<StockRow> stock_;
+    std::array<lv_obj_t*, 9> numbers_{}, amounts_{};
+    bool available_ = false, querying_ = false;
     int rows_ = 3;
     lv_obj_t *hint_ = nullptr, *alert_ = nullptr, *alert_text_ = nullptr;
     lv_obj_t *gear_ = nullptr, *shade_ = nullptr, *drawer_ = nullptr, *close_ = nullptr;

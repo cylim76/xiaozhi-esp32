@@ -62,7 +62,7 @@ void RobotLcdDisplay::SetupUI() {
             auto& lcd = *static_cast<RobotLcdDisplay*>(context);
             using View = RobotMirror::View;
             const auto state = Application::GetInstance().GetDeviceState();
-            if (lcd.panel_.code_visible() || lcd.private_inventory_visible_ ||
+            if (lcd.panel_.code_visible() || lcd.panel_.inventory_visible() ||
                 lcd.wifi_provisioning_panel_ || state == kDeviceStateWifiConfiguring ||
                 state == kDeviceStateActivating ||
                 (!lv_obj_has_flag(lcd.notification_label_, LV_OBJ_FLAG_HIDDEN) &&
@@ -77,7 +77,9 @@ void RobotLcdDisplay::SetupUI() {
                 return View::Reminder;
             if (lcd.panel_.network())
                 return View::Network;
-            return lcd.panel_.drawer_open() ? View::Drawer : View::Main;
+            if (lcd.panel_.drawer_open())
+                return View::Drawer;
+            return lcd.panel_.office_detail_visible() ? View::Office : View::Main;
         },
         this);
 #endif
@@ -141,7 +143,7 @@ void RobotLcdDisplay::LayoutPanel() {
     lv_obj_set_size(status_bar_, w, 42);
     lv_obj_align(status_bar_, LV_ALIGN_TOP_MID, 0, 0);
     for (auto* label : {status_label_, notification_label_}) {
-        lv_obj_set_width(label, w - 140);
+        lv_obj_set_width(label, w - 156);
         lv_label_set_long_mode(label, LV_LABEL_LONG_SCROLL_CIRCULAR);
     }
     panel_.Sync(controls_);
@@ -206,15 +208,16 @@ void RobotLcdDisplay::SetChatMessage(const char* role, const char* content) {
     DisplayLockGuard guard(this);
     if (guard) {
         // Keep the local result readable through the agent's spoken acknowledgement.
-        const bool result =
-            role && std::strcmp(role, "office_inventory") == 0 && content && *content;
-        const auto now = esp_timer_get_time();
-        if (private_inventory_visible_ && now < inventory_until_ && !result &&
-            (!content || !*content || (role && std::strcmp(role, "assistant") == 0)))
-            return;
-        private_inventory_visible_ = result;
-        inventory_until_ = result ? now + 30000000 : 0;
-        panel_.Message(content);
+        const bool choices = role && std::strcmp(role, "office_candidates") == 0;
+        if (content && *content &&
+            (choices || (role && std::strcmp(role, "office_inventory") == 0))) {
+            panel_.Inventory(content, choices);
+        } else {
+            if (panel_.inventory_visible() &&
+                (!content || !*content || (role && std::strcmp(role, "assistant") == 0)))
+                return;
+            panel_.Message(content);
+        }
         ApplyPanelColors();
     }
 }
@@ -343,28 +346,9 @@ void RobotLcdDisplay::RefreshControls() {
     std::string hint;
     const bool zh = panel_.chinese_labels();
     char date[48]{};
-    const char* badge = "";
-    uint32_t tint = 0x91f6a6;
 #if CONFIG_ROBOT_OFFICE_USB
     const auto status = office_inventory::ReadStatus();
     c.office = status.enabled;
-    if (c.office) {
-        if (status.state == "approved")
-            badge = zh ? "已连接" : "Online";
-        else if (status.state == "usb")
-            badge = "USB";
-        else if (status.state == "querying")
-            badge = zh ? "查询中" : "Query";
-        else if (status.state == "pending" || status.state == "connecting") {
-            badge = status.state == "pending" ? (zh ? "待批准" : "Pending")
-                                              : (zh ? "连接中" : "Linking");
-            tint = 0xffc652;
-        } else {
-            badge = status.state == "revoked" ? (zh ? "已撤销" : "Revoked")
-                                              : (zh ? "连接异常" : "Offline");
-            tint = 0xff8875;
-        }
-    }
 #endif
     if (c.idle) {
         if (c.clock_valid) {
@@ -395,18 +379,13 @@ void RobotLcdDisplay::RefreshControls() {
     DisplayLockGuard guard(this);
     if (!guard)
         return;
-    if (private_inventory_visible_ && now >= inventory_until_) {
-        private_inventory_visible_ = false;
-        panel_.Message("");
-    }
-    if (c.idle && status_label_) {
-        if (std::strcmp(lv_label_get_text(status_label_), badge) != 0)
-            lv_label_set_text(status_label_, badge);
-        if (c.office && panel_.showing_clock())
-            lv_obj_set_style_text_color(status_label_, lv_color_hex(tint), 0);
-    } else if (status_label_) {
-        lv_obj_set_style_text_color(status_label_, lv_color_hex(panel_.palette().text), 0);
-    }
+#if CONFIG_ROBOT_OFFICE_USB
+    panel_.UpdateOffice(status);
+#endif
+    // The clock already appears on the idle panel. Leave live conversation status
+    // and the separate notification label under the control of the base display.
+    if (c.idle && status_label_ && *lv_label_get_text(status_label_))
+        lv_label_set_text(status_label_, "");
     panel_.Standby(hint, face);
     panel_.Tick();
     c.page = panel_.page();

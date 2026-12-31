@@ -51,8 +51,6 @@ private:
     const char* touch_name_ = "固件未启用触控";
     RobotPanel panel_;
     RobotMirror mirror_;
-    int64_t inventory_until_ = 0;
-    bool private_inventory_visible_ = false;
     PanelState controls_;
     int64_t settle_until_ = 0;
     bool check_fade_ = false;
