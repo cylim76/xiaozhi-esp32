@@ -1061,7 +1061,26 @@ stopButton.onclick=()=>{if(!ws||ws.readyState!==1)return;setStopWorking(true);ws
 standbyButton.onclick=()=>{if(!ws||ws.readyState!==1)return;standbyButton.disabled=true;ws.send(JSON.stringify({type:'set_microphone_standby',standby:!microphoneStandby}));setTimeout(()=>{if(standbyButton.disabled&&ws.readyState===1)ws.send(JSON.stringify({type:'microphone_state'}))},1000)};
 volumeSlider.oninput=()=>{volumeValue.textContent=volumeSlider.value+'%'};
 volumeSlider.onchange=()=>{if(!ws||ws.readyState!==1)return;const volume=Number(volumeSlider.value);volumeSlider.disabled=true;ws.send(JSON.stringify({type:'set_volume',volume}));setTimeout(()=>{if(volumeSlider.disabled&&ws.readyState===1)ws.send(JSON.stringify({type:'audio_state'}))},1000)};
-document.querySelector('#form').onsubmit=e=>{e.preventDefault();const text=input.value.trim();if(!text||ws.readyState!==1)return;ws.send(JSON.stringify({type:'chat',text}));add('user',text);input.value='';input.focus()};input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();button.click()}};connect();
+document.querySelector('#form').onsubmit=e=>{
+    e.preventDefault();
+    const text=input.value.trim();
+    if(!text||!ws||ws.readyState!==1)return;
+    const frame=JSON.stringify({type:'chat',text});
+    // Match the firmware's UTF-8 input and frame limits. Keep the draft on rejection.
+    const utf8=new TextEncoder();
+    if(utf8.encode(text).length>1024||utf8.encode(frame).length>1152){
+        add('system','输入内容过长，请缩短后再发送。');
+        return;
+    }
+    ws.send(frame);
+    add('user',text);
+    input.value='';
+    input.focus();
+};
+input.onkeydown=e=>{
+    if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();button.click()}
+};
+connect();
 
 // Only request pixels while the dialog is in the foreground. Keep at most one HTTP request
 // in flight, never retry a tap, and discard obsolete responses after closing or reconnecting.

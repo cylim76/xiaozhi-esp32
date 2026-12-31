@@ -146,6 +146,8 @@ async function testMirror(page, el) {
     let count = 0;
     for (const [width, height] of [[320, 660], [390, 844], [844, 390], [900, 740]]) {
         await page.setViewportSize({width, height});
+        // Wait for the resized dialog and its pointer target to be painted.
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         const rect = await canvas.boundingBox();
         assert(rect.x >= 0 && rect.y > 0 && rect.y + rect.height < height);
         assert(Math.abs(rect.width / rect.height - w / h) < 0.01);
@@ -443,6 +445,21 @@ async function run() {
         const command = (button, action, value) => click(button, value === undefined
             ? {type: 'panel_control', action} : {type: 'panel_control', action, value});
         await page.goto('http://robot.test/');
+        const draft = '好'.repeat(360);
+        await el('input').fill(draft);
+        await el('send').click();
+        await waitText('messages', '输入内容过长');
+        assert.equal(await el('input').inputValue(), draft);
+        assert(!messages.some(m => m.type === 'chat'));
+        await el('input').fill('你好');
+        await click(el('send'), {type:'chat', text:'你好'});
+        send({role:'system', text:'小智云端限制文字长度，请改用语音提问。'});
+        await waitText('messages','请改用语音提问');
+        await el('input').fill('几点了');
+        await click(el('send'), {type:'chat', text:'几点了'});
+        send({role:'assistant', text:'现在是下午三点。'});
+        await waitText('messages','现在是下午三点');
+        console.log('PASS idle chat, UTF-8 draft limits, rejection and retry');
         await page.getByRole('button', {name: '设置', exact: true}).click();
         await el('displayTab').click();
         await waitText('quickVolume', '35%');

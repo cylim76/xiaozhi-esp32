@@ -303,6 +303,7 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_CLOCK_TICK) {
             clock_ticks_++;
+            CheckTextInputTimeout();
             auto display = Board::GetInstance().GetDisplay();
             display->UpdateStatusBar();
 
@@ -619,6 +620,7 @@ void Application::InitializeProtocol() {
     protocol_->OnAudioChannelClosed([this, &board]() {
         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
         Schedule([this]() {
+            FailPendingTextInput("小智连接已断开，请重新发送。");
             auto display = Board::GetInstance().GetDisplay();
             display->SetChatMessage("system", "");
             SetDeviceState(kDeviceStateIdle);
@@ -756,8 +758,11 @@ void Application::InitializeProtocol() {
             auto message = cJSON_GetObjectItem(root, "message");
             auto emotion = cJSON_GetObjectItem(root, "emotion");
             if (cJSON_IsString(status) && cJSON_IsString(message) && cJSON_IsString(emotion)) {
-                Alert(status->valuestring, message->valuestring, emotion->valuestring,
-                      Lang::Sounds::OGG_VIBRATION);
+                Schedule([this, status = std::string(status->valuestring),
+                          message = std::string(message->valuestring),
+                          emotion = std::string(emotion->valuestring)]() {
+                    HandleCloudAlert(status, message, emotion);
+                });
             } else {
                 ESP_LOGW(TAG, "Alert command requires status, message and emotion");
             }
@@ -923,10 +928,15 @@ void Application::EndLocalRecording() {
 }
 
 void Application::BeginTextInput(std::string text) {
-    if (local_recording_) {
+    if (text.empty()) {
         return;
     }
-    if (!protocol_ || text.empty()) {
+    if (local_recording_ || !protocol_) {
+#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+        TextChatServer::GetInstance().PublishMessage(
+            "system", local_recording_ ? "正在本地录音，请结束录音后再发送。"
+                                       : "小智服务尚未连接，请稍后再试。");
+#endif
         return;
     }
 
@@ -979,31 +989,44 @@ void Application::ContinueTextInput(std::string text) {
     }
 
     SetListeningMode(kListeningModeManualStop);
-#if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
-    const auto wake_words = audio_service_.GetWakeWords();
-    if (!wake_words.empty()) {
-        text += "\n\n[Web chat instruction: If the user asks who you are, what your name is, or "
-                "asks you to introduce yourself, give your usual answer and then explain in the "
-                "user's language that they can say any of these exact phrases to wake you: ";
-        for (size_t i = 0; i < wake_words.size(); ++i) {
-            if (i != 0) {
-                text += " / ";
-            }
-            text += wake_words[i];
-        }
-        if (IsMicrophoneStandby()) {
-            text += ". Explain that the user must resume the microphone before using the phrases";
-        }
-        text += ". Tell the user they can change the Chinese wake word in the web Settings, "
-                "under Wake word. For other questions, answer normally without the wake-word hint.]";
-    }
-#endif
+    // The cloud limits detect messages. Never append prompts or wake words to user text.
     if (!protocol_->SendTextInput(text)) {
-        text_input_active_ = false;
-        SetDeviceState(kDeviceStateIdle);
+        FailPendingTextInput("文字消息发送失败，请重试。");
+    }
+}
+
+// Called only on the main task. Don't disturb a voice turn or a reply already playing.
+bool Application::FailPendingTextInput(const char* reason) {
+    if (!text_input_active_ || GetDeviceState() != kDeviceStateListening) {
+        return false;
+    }
+    text_input_active_ = false;
+    SetDeviceState(kDeviceStateIdle);
 #if CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
-        TextChatServer::GetInstance().PublishMessage("system", "文字消息发送失败，请重试。");
+    TextChatServer::GetInstance().PublishMessage("system", reason);
 #endif
+    return true;
+}
+
+void Application::HandleCloudAlert(const std::string& status, const std::string& message,
+                                   const std::string& emotion) {
+    const bool limited = message.find("only for wake words") != std::string::npos ||
+                         message.find("仅用于唤醒词") != std::string::npos;
+    if (limited || status == "ERROR" || status == "error") {
+        const char* reason = limited ? "小智云端限制文字长度，请改用语音提问。"
+                                     : "小智云端未接受文字消息，请稍后重试。";
+        if (FailPendingTextInput(reason)) {
+            return;
+        }
+    }
+    Alert(status.c_str(), message.c_str(), emotion.c_str(), Lang::Sounds::OGG_VIBRATION);
+}
+
+void Application::CheckTextInputTimeout() {
+    // clock_ticks_ counts seconds in this state, not time spent idle before the request.
+    if (text_input_active_ && clock_ticks_ >= 45 &&
+        FailPendingTextInput("等待小智回复超时，请重试或改用语音。") && protocol_) {
+        protocol_->CloseAudioChannel();
     }
 }
 

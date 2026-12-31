@@ -192,6 +192,10 @@ private:
     void ContinueWakeWordInvoke(const std::string& wake_word);
     void BeginTextInput(std::string text);
     void ContinueTextInput(std::string text);
+    bool FailPendingTextInput(const char* reason);
+    void HandleCloudAlert(const std::string& status, const std::string& message,
+                          const std::string& emotion);
+    void CheckTextInputTimeout();
     void StartListeningAudio();
     void ConfigureWakeWordForListening();
     void ShowStartupWakeWordHint();

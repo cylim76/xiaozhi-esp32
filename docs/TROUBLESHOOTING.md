@@ -2,6 +2,7 @@
 
 | 现象 | 检查、处理及证据 |
 |---|---|
+| 网页只发「你好」也报 `Detect is only for wake words` | 初版 `26c72f3` 用 `listen/detect` 发原文。自 `fc92ee0` 起，有唤醒词时每条消息会追加数百字符的介绍说明，造成短句也可能超限。现已去掉该段并在云端报错后结束文字等待。宿主验证了发送内容及异常恢复。实机需刷新固件和页面再试。[上游说明](https://github.com/78/xiaozhi-esp32/issues/1327#issuecomment-3444501871)仅保证简短唤醒词并限制频率，长句请用语音。 |
 | 办公地址保存失败或待命韩文漏字 | 旧办公配置使用了 16 字节的命名空间，超过 ESP-IDF 允许的 15 字节。新版在原 `robot_mode` 下使用 `office_profile`，检查写入结果。若待命词少了 `픈`，先核对「设置 → 唤醒」中的完整词。已确认常用字库缺少该字，待命提示已补字并在四个方向模拟验证。 |
 | 校验本地包提示 `ESP-IDF version mismatch` | 即使 `idf.py --version` 返回 6.1.1，SDK 浅克隆缺少可达标签时，镜像中也可能只含 Git 短提交号。用 `git -C "$IDF_PATH" describe --tags --always` 对照镜像描述符。正式包使用带标签历史的 SDK 或官方 6.1 构建环境重新生成，保留版本检查。 |
 | 旧脚本提示 `Variant ... not found` 或找不到配置文件 | 普通版和旧测试预设已经移除。改用 `python scripts/build.py bread-compact-wifi-lcd --zip`，不要把原先的 `--name` 或 `-c` 带入新命令。固件报告的名称仍是原四键双语触控版。旧分段包保存在原位置，不要通过改名冒充新包。 |
