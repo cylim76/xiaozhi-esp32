@@ -4,6 +4,7 @@
 flowchart LR
   User["用户 / 浏览器"] -->|"麦克风或 LAN HTTP"| Robot["ESP32-S3 小智机器人"]
   Robot <-->|"WebSocket 或 MQTT/UDP"| Cloud["小智智能体"]
+  Robot -->|"设备授权与只读问题"| Server["EnterpriseAI Server"]
   Robot -->|"局域网 API 与命令结果查询"| Gateway["ESP32-C6 lightctl 网关"]
   Gateway -->|"Zigbee On/Off"| Light["三路照明"]
   Gateway -->|"红外发送"| AC["LG 空调"]
@@ -11,9 +12,10 @@ flowchart LR
 
 - `main/application.*` 维护状态机、激活和协议生命周期；`main/audio/` 负责采集、播放、唤醒；`main/protocols/` 维护网络传输；`main/display/` 维护屏幕能力。板型选择由 `scripts/build.py`、Kconfig、CMake 和板级配置共同决定。
 - `main/boards/bread-compact-wifi-lcd/` 拥有网页、板级 GPIO、网关客户端及板型唤醒入口；`main/boards/common/wifi_board.cc` 协调热点和 STA，Wi‑Fi 底层使用 `78/esp-wifi-connect`。
+- [办公助手](../main/boards/bread-compact-wifi-lcd/office_inventory.cc) 将普通智能体的设备工具 `self.inventory.lookup` 交给单独工作任务，使用 `POST /api/office/inventory/query`（`0.1.0-office-query.draft.1`）。只发当轮问题和可选默认型号。设备从 NVS 读取地址、凭据和可选指纹，登记沿用 `/api/devices/register`。审批轮询与工具串行，开关变更丢弃迟到结果。保留 `robot_mode/office` 和 `office_profile`，增加 `office_speak` 与 `office_usb`。显示明细期间镜像暂停。USB 录音入口独立。
 - [RobotLcdDisplay](../main/boards/bread-compact-wifi-lcd/robot_lcd_display.cc) 在板级复用状态栏、配网层和旋转，使用 [RobotPanel](../main/boards/bread-compact-wifi-lcd/robot_panel.cc) 绘制经典界面。可选 [CST836U 输入](../main/boards/bread-compact-wifi-lcd/robot_touch.cc) 在 LVGL 任务读 I²C 原始竖屏坐标，由 LVGL 统一旋转。中断只唤醒任务。
 - [RobotMirror](../main/boards/bread-compact-wifi-lcd/robot_mirror.cc) 在 LV_EVENT_FLUSH_START 阶段、SPI 字节交换前复制 RGB565 可见区域。仅首个请求到来时申请 150 KiB PSRAM，连续约 3 秒无请求释放。发送副本与压缩缓存按帧临时申请。压缩和 HTTP 写入在 LVGL 锁外执行。点击由虚拟指针在 LVGL 任务中成对按下和释放，面板动作仍经应用主循环。`POST /api/screen` 保留轮询和点按格式，增加 5 个小端 uint32 组成的滑动请求 `[layout, x0, y0, x1, y1]`。在 LVGL 锁内检查画面、布局代号及坐标，只允许从可见的待命天气条水平滑动翻页。
-- [RobotClockFace](../main/boards/bread-compact-wifi-lcd/robot_clock_face.cc) 根据面板的逻辑宽高绘制七段数字和天气符号。日间待命配色独立于对话与夜间主题。天气条在 LVGL 中横向滚动并对齐整点，和双击对话区域分开。一次 HTTPS 请求读取当前天气和 14 个逐小时样本。按缓存经过的小时数偏移，始终展示从当前整点起的 13 格，额外一格用于缓存跨整点，滑动不发起天气查询。
+- [RobotClockFace](../main/boards/bread-compact-wifi-lcd/robot_clock_face.cc) 根据面板的逻辑宽高绘制尖角七段数字和天气符号。日期与提示词共用底部标签，日期变化不重置天气条。日间待命配色独立于对话与夜间主题。天气条在 LVGL 中横向滚动并对齐整点，和双击对话区域分开。一次 HTTPS 请求读取当前天气和 14 个逐小时样本。按缓存经过的小时数偏移，始终展示从当前整点起的 13 格，额外一格用于缓存跨整点，滑动不发起天气查询。
 - [RobotAgenda](../main/boards/bread-compact-wifi-lcd/robot_agenda.cc) 处理本地日历、重复、去重、延后和优先级。[RobotClockService](../main/boards/bread-compact-wifi-lcd/robot_clock_service.cc) 串行处理网页和 MCP 调用。日程保存在 NVS 的 `robot_clock/schedule`，变更提交失败时向调用端报错。刷新面板时判定到期事件，单个音频任务按设备状态逐段播放。
 - `robot_clock.oggpack` 为板级音频源资源。文件头为 27 个小端 uint32 偏移量，最后一个等于文件长度。0–23 是离线合成的普通话整点语音，24 是合成的布谷鸟双音，25 是提醒提示音。片段为 16 kHz 单声道 Ogg Opus，单帧 60 ms。仅在该板 ST7789 240×320 经典界面构建中嵌入。
 - 同源 POST `/api/reminders` 接收至多 512 字节 JSON，支持 status、chime、add、edit、toggle、delete、later 和 done。语音调用 `self.reminder.add` 或 `self.reminder.manage`。任务内容可能显示在局域网页面和屏幕镜像中，语音查询会将结果返回给智能体。
