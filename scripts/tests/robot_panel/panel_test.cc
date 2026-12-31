@@ -136,6 +136,41 @@ void Drag(int from, int to, int y) {
     assert(last == A::Count);
 }
 
+lv_obj_t* FindLabel(lv_obj_t* parent, const char* text) {
+    for (unsigned i = 0; i < lv_obj_get_child_count(parent); ++i) {
+        auto* obj = lv_obj_get_child(parent, i);
+        if (lv_obj_check_type(obj, &lv_label_class) && lv_obj_is_visible(obj) &&
+            std::strcmp(lv_label_get_text(obj), text) == 0)
+            return obj;
+        if (auto* match = FindLabel(obj, text))
+            return match;
+    }
+    return nullptr;
+}
+
+int DragInventory(lv_obj_t* list, int distance) {
+    assert(!web);
+    last = A::Count;
+    lv_obj_update_layout(lv_screen_active());
+    lv_area_t bounds;
+    lv_obj_get_coords(list, &bounds);
+    const int y = distance > 0 ? bounds.y2 - 5 : bounds.y1 + 5;
+    pressed = true;
+    for (int i = 0; i <= 10; ++i) {
+        MoveTo(width / 2, y - distance * i / 10);
+        lv_tick_inc(24);
+        lv_indev_read(input);
+    }
+    int offset = lv_obj_get_scroll_y(list);
+    pressed = false;
+    lv_tick_inc(24);
+    lv_indev_read(input);
+    for (int i = 0; i < 24; ++i)
+        Advance(20);
+    assert(last == A::Count && lv_obj_get_scroll_y(list) == offset);
+    return offset;
+}
+
 void Capture(const char* name, int angle) {
     if (!getenv("PANEL_SNAPSHOTS"))
         return;
@@ -419,17 +454,8 @@ int main(int argc, char**) {
             Advance(500);
             assert(!panel.pages());
             auto label = [](const char* text) {
-                auto* root = lv_screen_active();
-                for (unsigned i = 0; i < lv_obj_get_child_count(root); ++i) {
-                    auto* parent = lv_obj_get_child(root, i);
-                    for (unsigned j = 0; j < lv_obj_get_child_count(parent); ++j) {
-                        auto* obj = lv_obj_get_child(parent, j);
-                        if (lv_obj_check_type(obj, &lv_label_class) && lv_obj_is_visible(obj) &&
-                            std::strcmp(lv_label_get_text(obj), text) == 0)
-                            return true;
-                    }
-                }
-                return false;
+                lv_obj_update_layout(lv_screen_active());
+                return FindLabel(lv_screen_active(), text);
             };
             assert(label("请说：你好 / Hi ESP   |   12/31 Thu"));
             Capture("clock", i);
@@ -664,9 +690,12 @@ int main(int argc, char**) {
             assert(label("1.") && label("00-1-01-01-1") && label("80"));
             assert(label("2.") && label("00-1-01-03-1") && label("55"));
             assert(label("Avail") && !label("84"));
-            assert(panel.pages() == 1);
-            if (!web)
+            assert(!panel.pages() && !panel.TurnPage(1));
+            if (!web) {
+                auto* list = lv_obj_get_parent(lv_obj_get_parent(label("80")));
+                assert(DragInventory(list, 48) == 0);
                 Capture("result", i);
+            }
             state.night = true;
             panel.Sync(state);
             theme();
@@ -689,12 +718,26 @@ int main(int argc, char**) {
                 "1. MODEL-1\n2. MODEL-2\n3. MODEL-3\n4. MODEL-4\n5. MODEL-5\n"
                 "6. MODEL-6\n7. MODEL-7\n8. MODEL-8\n9. MODEL-9\n10. MODEL-10",
                 true);
-            assert(panel.pages() >= 2 && panel.page() == 1);
+            assert(!panel.pages() && !panel.TurnPage(1));
+            theme();
+            Advance(75000);
+            panel.Tick();
+            assert(label("1. MODEL-1") && !label("10. MODEL-10"));
             if (!web) {
+                auto* list = lv_obj_get_parent(lv_obj_get_parent(label("1. MODEL-1")));
                 Tap(width - 20, height / 2);
-                assert(last == A::Next && panel.TurnPage(1) && panel.page() == 2);
+                assert(last == A::Count && !lv_obj_get_scroll_y(list));
+                auto offset = DragInventory(list, 47);
+                assert(offset > 0 && offset < 50);
+                Advance(6500);
+                panel.Tick();
+                assert(lv_obj_get_scroll_y(list) == offset);
+                for (int n = 0; n < 3; ++n)
+                    DragInventory(list, 90);
+                assert(label("10. MODEL-10"));
+                Capture("moremodels", i);
             }
-            Advance(90100);
+            Advance(15100);
             panel.Tick();
             assert(!panel.inventory_visible());
             std::string many =
@@ -705,13 +748,37 @@ int main(int argc, char**) {
                 many += "\n- 00-1-01-0" + std::to_string(n) + "-1（SYN）：现存 12，系统可用 10。";
             panel.Inventory(many.c_str(), false);
             theme();
-            assert(panel.page() == 1 && panel.pages() >= 2);
-            while (panel.TurnPage(1)) {
-            }
-            assert(label("12.") && label("00-1-01-011-1") && label("10"));
+            Advance(100);
+            assert(label("1.") && !label("12.") && !panel.pages());
             if (!web) {
-                Advance(100);
+                auto* list = lv_obj_get_parent(lv_obj_get_parent(label("1.")));
+                auto* column = label("Avail");
+                assert(column && !lv_obj_get_scroll_y(list));
+                const int top = lv_obj_get_y(column);
+                Advance(24500);
+                panel.Tick();
+                auto offset = DragInventory(list, 53);
+                assert(offset > 0 && offset < 60);
+                state.night = true;
+                panel.Sync(state);
+                theme();
+                Advance(7200);
+                panel.Tick();
+                assert(panel.inventory_visible() && lv_obj_get_scroll_y(list) == offset);
+                assert(label("Avail") == column && lv_obj_get_y(column) == top);
+                Capture("stockdrag", i);
+                for (int n = 0; n < 7; ++n)
+                    DragInventory(list, 75);
+                assert(!lv_obj_get_scroll_bottom(list));
+                assert(label("12.") && label("00-1-01-011-1") && label("10") && !label("1."));
                 Capture("longstock", i);
+                for (int n = 0; n < 7; ++n)
+                    DragInventory(list, -75);
+                assert(!lv_obj_get_scroll_y(list) && label("1.") && !label("12."));
+                state.night = false;
+                panel.Sync(state);
+                theme();
+                DragInventory(list, 48);
             }
             panel.Inventory("TEST-123", false);
             assert(label("TEST-123") && !label("12."));

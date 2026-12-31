@@ -165,8 +165,25 @@ void RobotPanel::Create(lv_obj_t* screen, const lv_font_t* icons, Handler handle
     if (office_supported) {
         heading_ = Label(subtitle_, "");
         position_ = Label(subtitle_, "");
-        Visible(heading_, false);
-        Visible(position_, false);
+        columns_ = Box(subtitle_);
+        list_ = Box(subtitle_);
+        lv_obj_add_flag(list_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(list_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(list_, LV_OBJ_FLAG_SCROLL_CHAIN);
+        lv_obj_remove_flag(list_, LV_OBJ_FLAG_SCROLL_ELASTIC);
+        lv_obj_remove_flag(list_, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+        lv_obj_set_scroll_dir(list_, LV_DIR_VER);
+        lv_obj_set_scrollbar_mode(list_, LV_SCROLLBAR_MODE_AUTO);
+        lv_obj_set_style_width(list_, 3, LV_PART_SCROLLBAR);
+        lv_obj_set_style_bg_opa(list_, LV_OPA_COVER, LV_PART_SCROLLBAR);
+        lv_obj_set_style_radius(list_, LV_RADIUS_CIRCLE, LV_PART_SCROLLBAR);
+        lv_obj_add_event_cb(list_, Event, LV_EVENT_SCROLL, this);
+        lv_obj_add_event_cb(list_, Event, LV_EVENT_PRESSING, this);
+        lv_obj_add_event_cb(subtitle_, Event, LV_EVENT_PRESSING, this);
+        list_body_ = Box(list_);
+        full_model_ = Label(list_body_, "");
+        for (auto* obj : {heading_, position_, columns_, list_, full_model_})
+            Visible(obj, false);
     }
     hint_ = Label(subtitle_, "");
     lv_obj_set_style_text_align(hint_, LV_TEXT_ALIGN_CENTER, 0);
@@ -461,6 +478,15 @@ void RobotPanel::Event(lv_event_t* e) {
             p.DrawHour(lv_event_get_layer(e), obj);
         return;
     }
+    if (obj == p.list_ || (obj == p.subtitle_ && lv_event_get_code(e) == LV_EVENT_PRESSING)) {
+        if (p.inventory_) {
+            if (lv_event_get_code(e) == LV_EVENT_SCROLL)
+                p.DrawInventoryRows();
+            else if (!p.candidates_)
+                p.inventory_time_ = lv_tick_get();
+        }
+        return;
+    }
     p.active_time_ = lv_tick_get();
     if (obj == p.briefcase_ || obj == p.details_) {
         p.ShowOfficeDetails(obj == p.briefcase_ && !p.detail_open_);
@@ -620,13 +646,9 @@ void RobotPanel::Paginate() {
     starts_.clear();
     // Break once with LVGL's UTF-8 rules. Each visual line gets its own non-wrapping label.
     const int line = lv_font_get_line_height(font_);
-    rows_ = inventory_ ? std::clamp((height_ - kHeader - 40) / line, 1, int(captions_.size()))
-                       : std::clamp((height_ - kHeader - 68) / (line + 4), 1, 3);
-    if (!stock_.empty()) {
-        rows_ = std::max(1, rows_ - 1);  // Repeat the column headings on every page.
-        page_ = 0;
+    rows_ = std::clamp((height_ - kHeader - 68) / (line + 4), 1, 3);
+    if (!stock_.empty())
         return ShowPage();
-    }
     lv_text_attributes_t attrs{};
     attrs.max_width = width_ - 2 * kPadding - 4;
     attrs.letter_space = lv_obj_get_style_text_letter_space(captions_[0], LV_PART_MAIN);
@@ -696,13 +718,8 @@ void RobotPanel::UpdateTicker() {
 
 void RobotPanel::ShowPage() {
     const bool standby = showing_clock();
-    for (size_t i = 0; i < captions_.size(); ++i) {
-        Visible(captions_[i], false);
-        if (numbers_[i]) {
-            Visible(numbers_[i], false);
-            Visible(amounts_[i], false);
-        }
-    }
+    for (auto* label : captions_)
+        Visible(label, false);
     Visible(forecast_, standby);
     Visible(meter_, !standby && pages() > 1);
     if (!standby)
@@ -714,19 +731,22 @@ void RobotPanel::ShowPage() {
     if (heading_) {
         Visible(heading_, inventory_ || querying_);
         Visible(position_, inventory_);
+        Visible(list_, inventory_);
+        Visible(columns_, inventory_ && !stock_.empty());
     }
     if (querying_ && !inventory_) {
         Visible(subtitle_, true);
         Visible(meter_, false);
         Place(subtitle_, 0, kHeader, width_, height_ - kHeader);
         lv_label_set_text(heading_, chinese_labels_ ? "正在查询库存" : "Checking stock");
+        lv_obj_set_height(heading_, LV_SIZE_CONTENT);
         lv_obj_set_width(heading_, LV_SIZE_CONTENT);
         lv_obj_set_style_text_color(heading_, lv_color_hex(palette().text), 0);
         lv_obj_center(heading_);
         return;
     }
     if (inventory_) {
-        ShowInventoryPage();
+        LayoutInventory();
         return;
     }
     if (standby) {
@@ -794,9 +814,12 @@ bool RobotPanel::TurnPage(int delta) {
 }
 
 void RobotPanel::Tick() {
-    if (inventory_ && lv_tick_elaps(inventory_time_) >= (candidates_ ? 90000u : 30000u))
-        Message("");
+    if (inventory_) {
+        if (lv_tick_elaps(inventory_time_) >= (candidates_ ? 90000u : 30000u))
+            Message("");
+        return;
+    }
     if (!state_.asleep && !drawer_open_ && !detail_open_ && !state_.network && page() < pages() &&
-        lv_tick_elaps(page_time_) >= (inventory_ ? 6000u : 4500u))
+        lv_tick_elaps(page_time_) >= 4500u)
         TurnPage(1);
 }

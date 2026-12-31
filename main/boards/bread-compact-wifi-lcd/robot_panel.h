@@ -96,8 +96,7 @@ public:
     bool ready() const { return face_ != nullptr; }
     int page() const { return pages() ? page_ + 1 : 0; }
     int pages() const {
-        const int count = stock_.empty() ? starts_.size() : stock_.size();
-        return (hidden_ && !inventory_) ? 0 : (count + rows_ - 1) / rows_;
+        return hidden_ || inventory_ ? 0 : (int(starts_.size()) + rows_ - 1) / rows_;
     }
     void CloseDrawer();
     ~RobotPanel();
@@ -111,9 +110,14 @@ private:
     static constexpr int kHeader = 42;
     struct StockRow {
         std::string locator, quantity;
+        int top = 0, height = 0;
     };
-    void ShowInventoryPage();
-    void ShowStockRows();
+    struct InventoryLabels {
+        lv_obj_t *number = nullptr, *value = nullptr, *quantity = nullptr;
+    };
+    void LayoutInventory();
+    void DrawInventoryRows();
+    void SetStockRow(InventoryLabels& labels, lv_obj_t* parent, int index);
     bool ParseStock(std::string_view answer, std::string& model);
     void SetText(const char* text, size_t limit);
     void DrawClock(lv_layer_t* layer);
@@ -131,7 +135,7 @@ private:
     std::array<lv_obj_t*, static_cast<size_t>(PanelAction::Count)> buttons_{};
     lv_obj_t* forecast_ = nullptr;
     lv_obj_t *face_ = nullptr, *subtitle_ = nullptr, *meter_ = nullptr;
-    std::array<lv_obj_t*, 9> captions_{};
+    std::array<lv_obj_t*, 3> captions_{};
     lv_obj_t *briefcase_ = nullptr, *details_ = nullptr;
     lv_obj_t *heading_ = nullptr, *position_ = nullptr;
     office_inventory::Status office_status_;
@@ -139,7 +143,11 @@ private:
     bool preview_ = false, detail_open_ = false, inventory_ = false, candidates_ = false;
     std::string snapshot_;
     std::vector<StockRow> stock_;
-    std::array<lv_obj_t*, 9> numbers_{}, amounts_{};
+    lv_obj_t *list_ = nullptr, *list_body_ = nullptr, *columns_ = nullptr, *full_model_ = nullptr;
+    InventoryLabels column_labels_;
+    std::vector<InventoryLabels> list_rows_;
+    int number_width_ = 0, amount_width_ = 0, list_height_ = 0, first_row_ = -1;
+    bool reset_list_ = false;
     bool available_ = false, querying_ = false;
     int rows_ = 3;
     lv_obj_t *hint_ = nullptr, *alert_ = nullptr, *alert_text_ = nullptr;

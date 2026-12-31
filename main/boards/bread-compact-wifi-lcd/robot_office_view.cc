@@ -139,6 +139,7 @@ void RobotPanel::Inventory(const char* answer, bool candidates) {
     stock_.clear();
     snapshot_.clear();
     inventory_ = true;
+    reset_list_ = true;
     inventory_time_ = lv_tick_get();
     View body(answer);
     constexpr View start = "在 ";
@@ -240,106 +241,168 @@ bool RobotPanel::ParseStock(View answer, std::string& model) {
     return true;
 }
 
-void RobotPanel::ShowStockRows() {
+namespace {
+void Cell(lv_obj_t*& label, lv_obj_t* parent, const char* value, int x, int y, int width,
+          int height, lv_color_t color, bool striped, bool night) {
+    if (!label) {
+        label = lv_label_create(parent);
+        lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_text_line_space(label, 0, 0);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    }
+    lv_obj_set_size(label, width, height);
+    lv_obj_set_style_text_color(label, color, 0);
+    lv_obj_set_style_bg_color(label, lv_color_hex(night ? 0x092517 : 0xe1efea), 0);
+    lv_obj_set_style_bg_opa(label, striped ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    lv_label_set_text(label, value);
+    lv_obj_align(label, LV_ALIGN_TOP_LEFT, x, y);
+    lv_obj_remove_flag(label, LV_OBJ_FLAG_HIDDEN);
+}
+}  // namespace
+
+void RobotPanel::SetStockRow(InventoryLabels& cells, lv_obj_t* parent, int index) {
     const auto accent = lv_color_hex(state_.night ? 0x75ee9b : 0x006d65);
-    const auto text = lv_color_hex(palette().text);
-    const auto shade = lv_color_hex(state_.night ? 0x092517 : 0xe1efea);
-    const int line = lv_font_get_line_height(font_);
-    const int first = page_ * rows_;
-    const int count = std::min(rows_, int(stock_.size()) - first);
-    const char* quantity =
+    const auto* row = index >= 0 ? &stock_[index] : nullptr;
+    const int y = row ? row->top : 0;
+    const int h = row ? row->height : lv_font_get_line_height(font_);
+    const bool stripe = row && index % 2 == 0;
+    const auto number = row ? std::to_string(index + 1) + "." : "#";
+    const char* qty =
         available_ ? (chinese_labels_ ? "可用" : "Avail") : (chinese_labels_ ? "现存" : "Qty");
-    const int number_width = stock_.size() < 10 ? 22 : 34;
-    int quantity_width = 48;
-    for (int i = first; i < first + count; ++i) {
-        lv_point_t size{};
-        lv_text_get_size(&size, stock_[i].quantity.c_str(), font_, 0, 0, LV_COORD_MAX,
-                         LV_TEXT_FLAG_NONE);
-        quantity_width = std::max(quantity_width, int(size.x) + 4);
-    }
-    for (int i = 0; i <= count; ++i) {
-        if (!numbers_[i]) {
-            numbers_[i] = lv_label_create(subtitle_);
-            amounts_[i] = lv_label_create(subtitle_);
-            for (auto* cell : {numbers_[i], amounts_[i]}) {
-                lv_obj_remove_flag(cell, LV_OBJ_FLAG_CLICKABLE);
-                lv_label_set_long_mode(cell, LV_LABEL_LONG_CLIP);
-            }
-            lv_obj_set_style_text_align(amounts_[i], LV_TEXT_ALIGN_RIGHT, 0);
-        }
-        const auto cell = [&](lv_obj_t* label, const char* value, int x, int w, lv_color_t color) {
-            lv_obj_set_size(label, w, line);
-            lv_obj_set_style_text_color(label, color, 0);
-            lv_obj_set_style_bg_color(label, shade, 0);
-            lv_obj_set_style_bg_opa(label, i % 2 ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-            lv_label_set_text(label, value);
-            lv_obj_align(label, LV_ALIGN_TOP_LEFT, x, 32 + i * line);
-            lv_obj_remove_flag(label, LV_OBJ_FLAG_HIDDEN);
-        };
-        const auto* row = i ? &stock_[first + i - 1] : nullptr;
-        const auto index = i ? std::to_string(first + i) + "." : "#";
-        cell(numbers_[i], index.c_str(), 8, number_width, accent);
-        lv_obj_set_style_text_align(captions_[i], LV_TEXT_ALIGN_LEFT, 0);
-        lv_label_set_long_mode(captions_[i], LV_LABEL_LONG_SCROLL_CIRCULAR);
-        cell(captions_[i], row ? row->locator.c_str() : (chinese_labels_ ? "垛位" : "Location"),
-             8 + number_width, width_ - 16 - quantity_width - number_width, i ? text : accent);
-        cell(amounts_[i], row ? row->quantity.c_str() : quantity, width_ - 8 - quantity_width,
-             quantity_width, accent);
-    }
+    Cell(cells.number, parent, number.c_str(), 8, y, number_width_, h, accent, stripe,
+         state_.night);
+    Cell(cells.value, parent, row ? row->locator.c_str() : (chinese_labels_ ? "垛位" : "Location"),
+         8 + number_width_, y, width_ - 16 - number_width_ - amount_width_, h,
+         row ? lv_color_hex(palette().text) : accent, stripe, state_.night);
+    Cell(cells.quantity, parent, row ? row->quantity.c_str() : qty, width_ - 8 - amount_width_, y,
+         amount_width_, h, accent, stripe, state_.night);
+    lv_obj_set_style_text_align(cells.quantity, LV_TEXT_ALIGN_RIGHT, 0);
 }
 
-void RobotPanel::ShowInventoryPage() {
-    lv_obj_set_flag(subtitle_, LV_OBJ_FLAG_HIDDEN, !pages());
-    if (!pages())
-        return;
-    const int h = height_ - kHeader;
-    lv_obj_set_size(subtitle_, width_, h);
-    lv_obj_set_pos(subtitle_, 0, kHeader);
+void RobotPanel::LayoutInventory() {
+    // Native vertical scrolling clips the body below both headers. Never reset
+    // the reading position on a clock, speech, brightness or theme update.
+    const int offset = reset_list_ ? 0 : lv_obj_get_scroll_y(list_);
+    reset_list_ = false;
+    list_height_ = 0;
     const auto accent = lv_color_hex(state_.night ? 0x75ee9b : 0x006d65);
     const auto text = lv_color_hex(palette().text);
-    const char* name = candidates_ ? (chinese_labels_ ? "选择型号" : "Models")
-                                   : (chinese_labels_ ? "库存明细" : "Stock");
-    lv_label_set_long_mode(heading_, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_label_set_text(heading_, stock_.empty() ? name : text_.c_str());
-    lv_obj_set_style_text_color(heading_, accent, 0);
-    lv_obj_align(heading_, LV_ALIGN_TOP_LEFT, 10, 2);
-    std::string position = snapshot_;
-    if (width_ <= 240 && position.size() == 10 && (!stock_.empty() || pages() > 1))
-        position = position.substr(5);
-    if (pages() > 1)
-        position += "   " + std::to_string(page()) + "/" + std::to_string(pages());
-    lv_label_set_text(position_, position.c_str());
+    const int h = height_ - kHeader;
+    const int line = lv_font_get_line_height(font_);
+    lv_obj_remove_flag(subtitle_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_size(subtitle_, width_, h);
+    lv_obj_set_pos(subtitle_, 0, kHeader);
+    lv_obj_set_style_bg_color(list_, accent, LV_PART_SCROLLBAR);
+    const auto measure = [&](const char* s, int width = LV_COORD_MAX) {
+        lv_point_t size{};
+        lv_text_get_size(&size, s, font_, 0, 0, width, LV_TEXT_FLAG_NONE);
+        return size;
+    };
+    const auto date = !stock_.empty() && width_ <= 240 && snapshot_.size() == 10
+                          ? snapshot_.substr(5)
+                          : snapshot_;
+    lv_label_set_text(position_, date.c_str());
     lv_obj_set_style_text_color(position_, text, 0);
     lv_obj_align(position_, LV_ALIGN_TOP_RIGHT, -10, 2);
-    lv_point_t size{};
-    lv_text_get_size(&size, position.c_str(), font_, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    lv_obj_set_width(heading_, std::max(48, width_ - 28 - int(size.x)));
-    if (!stock_.empty())
-        ShowStockRows();
-    const int line_height = lv_font_get_line_height(font_);
-    const int first = page_ * rows_;
-    for (int i = 0; i < rows_ && first + i < int(starts_.size()); ++i) {
-        const int line = first + i;
-        const size_t start = starts_[line];
-        size_t end = line + 1 < int(starts_.size()) ? starts_[line + 1] : text_.size();
+    const int heading_width = std::max(48, width_ - 28 - int(measure(date.c_str()).x));
+    const auto name = candidates_ ? (chinese_labels_ ? "选择型号" : "Models")
+                                  : (chinese_labels_ ? "库存明细" : "Stock");
+    const char* title = stock_.empty() ? name : text_.c_str();
+    const auto title_size = measure(title, heading_width);
+    // Very long identifiers belong in the scrollable area too. Keep a compact
+    // pinned title instead of letting the model consume the whole display.
+    const bool long_title = !stock_.empty() && title_size.y > std::min(line * 2, h - 3 * line - 4);
+    const int title_height = long_title ? line : std::max(line, int(title_size.y));
+    lv_label_set_long_mode(heading_, long_title ? LV_LABEL_LONG_DOT : LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_line_space(heading_, 0, 0);
+    lv_obj_set_size(heading_, heading_width, title_height);
+    lv_label_set_text(heading_, title);
+    lv_obj_set_style_text_color(heading_, accent, 0);
+    lv_obj_align(heading_, LV_ALIGN_TOP_LEFT, 10, 2);
+    int top = title_height + 3;
+    int length = 0;
+    lv_obj_set_flag(full_model_, LV_OBJ_FLAG_HIDDEN, !long_title);
+    if (long_title) {
+        length = measure(title, width_ - 16).y;
+        Cell(full_model_, list_body_, title, 8, 0, width_ - 16, length, accent, false,
+             state_.night);
+    }
+    if (stock_.empty()) {
+        length = int(starts_.size()) * line;
+    } else {
+        number_width_ =
+            std::max(22, int(measure((std::to_string(stock_.size()) + ".").c_str()).x) + 4);
+        amount_width_ = 48;
+        for (const auto& row : stock_)
+            amount_width_ = std::max(amount_width_, int(measure(row.quantity.c_str()).x) + 4);
+        const int locator_width = width_ - 16 - number_width_ - amount_width_;
+        for (auto& row : stock_) {
+            row.top = length;
+            row.height = std::max(line, int(measure(row.locator.c_str(), locator_width).y));
+            length += row.height;
+        }
+        lv_obj_set_size(columns_, width_, line);
+        lv_obj_set_pos(columns_, 0, top);
+        SetStockRow(column_labels_, columns_, -1);
+        top += line;
+    }
+    const int viewport = std::max(1, h - top - 3);
+    lv_obj_set_size(list_, width_, viewport);
+    lv_obj_set_pos(list_, 0, top);
+    lv_obj_set_size(list_body_, width_, length);
+    lv_obj_update_layout(list_);
+    lv_obj_scroll_to_y(list_, std::clamp(offset, 0, std::max(0, length - viewport)), LV_ANIM_OFF);
+    first_row_ = -1;
+    list_height_ = viewport;
+    DrawInventoryRows();
+}
+
+void RobotPanel::DrawInventoryRows() {
+    if (!inventory_ || !list_height_)
+        return;
+    // A last touch sample can overrun the bottom by a few pixels even with
+    // elasticity disabled. Bound it before release, so there is no bounce.
+    const int limit = std::max(0, int(lv_obj_get_height(list_body_)) - list_height_);
+    const int current = lv_obj_get_scroll_y(list_);
+    const int offset = std::clamp(current, 0, limit);
+    if (offset != current)
+        lv_obj_scroll_to_y(list_, offset, LV_ANIM_OFF);
+    const int line = lv_font_get_line_height(font_);
+    const int total = stock_.empty() ? starts_.size() : stock_.size();
+    int first = offset / line;
+    if (!stock_.empty()) {
+        first = 0;
+        while (first < total && stock_[first].top + stock_[first].height <= offset)
+            ++first;
+    }
+    if (first_row_ == first)
+        return;
+    first_row_ = first;
+    // Reuse only the visible rows plus one partial row. LVGL scrolls their
+    // parent in pixels between row changes, with no snap or release animation.
+    const int count = std::min(total - first, (list_height_ + line - 1) / line + 1);
+    if (int(list_rows_.size()) < count)
+        list_rows_.resize(count);
+    const auto accent = lv_color_hex(state_.night ? 0x75ee9b : 0x006d65);
+    for (int i = 0; i < int(list_rows_.size()); ++i) {
+        auto& cells = list_rows_[i];
+        for (auto* obj : {cells.number, cells.value, cells.quantity})
+            if (obj && (i >= count || (stock_.empty() && obj != cells.value)))
+                lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        if (i >= count)
+            continue;
+        const int row = first + i;
+        if (!stock_.empty()) {
+            SetStockRow(cells, list_body_, row);
+            continue;
+        }
+        const size_t start = starts_[row];
+        size_t end = row + 1 < total ? starts_[row + 1] : text_.size();
         while (end > start &&
                (text_[end - 1] == '\r' || text_[end - 1] == '\n' || text_[end - 1] == ' '))
             --end;
-        auto* label = captions_[i];
-        lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
-        lv_obj_set_size(label, width_ - 16, line_height);
-        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_set_style_text_color(label, candidates_ || line == 0 ? accent : text, 0);
-        lv_obj_set_style_bg_color(label, lv_color_hex(state_.night ? 0x092517 : 0xe1efea), 0);
-        lv_obj_set_style_bg_opa(label, i % 2 == 0 ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        lv_label_set_text(label, text_.substr(start, end - start).c_str());
-        lv_obj_align(label, LV_ALIGN_TOP_LEFT, 8, 32 + i * line_height);
-        lv_obj_remove_flag(label, LV_OBJ_FLAG_HIDDEN);
+        Cell(cells.value, list_body_, text_.substr(start, end - start).c_str(), 8, row * line,
+             width_ - 16, line, candidates_ || row == 0 ? accent : lv_color_hex(palette().text),
+             row % 2 == 0, state_.night);
     }
-    if (pages() > 1) {
-        const int bar = std::max(4, (width_ - 16) / pages());
-        lv_obj_set_size(meter_, bar, 3);
-        lv_obj_set_pos(meter_, 8 + (width_ - 16 - bar) * page_ / (pages() - 1), h - 5);
-    }
-    page_time_ = lv_tick_get();
 }
