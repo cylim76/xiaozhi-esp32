@@ -118,6 +118,24 @@ void RobotPanel::Create(lv_obj_t* screen, const lv_font_t* icons, Handler handle
     lv_obj_add_flag(face_, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(face_, Event, LV_EVENT_DRAW_MAIN, this);
     lv_obj_add_event_cb(face_, Event, LV_EVENT_DOUBLE_CLICKED, this);
+    // Keep horizontal drag and tap events off the double-tap-to-talk clock.
+    forecast_ = Box(face_);
+    lv_obj_add_flag(forecast_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(forecast_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(forecast_, LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_remove_flag(forecast_, LV_OBJ_FLAG_SCROLL_ELASTIC);
+    lv_obj_set_scroll_dir(forecast_, LV_DIR_HOR);
+    lv_obj_set_scroll_snap_x(forecast_, LV_SCROLL_SNAP_START);
+    lv_obj_set_scrollbar_mode(forecast_, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_width(forecast_, 3, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(forecast_, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(forecast_, LV_RADIUS_CIRCLE, LV_PART_SCROLLBAR);
+    lv_obj_add_event_cb(forecast_, Event, LV_EVENT_CLICKED, this);
+    for (int i = 0; i < ClockFace::kHours; ++i) {
+        auto* cell = Box(forecast_);
+        lv_obj_add_event_cb(cell, Event, LV_EVENT_DRAW_MAIN, this);
+    }
+    Visible(forecast_, false);
     subtitle_ = Box(screen);
     lv_obj_add_flag(subtitle_, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(subtitle_, Event, LV_EVENT_CLICKED, this);
@@ -261,6 +279,8 @@ void RobotPanel::Theme() {
     Fill(moon_, dark ? 0x63f08f : 0x34626a);
     Fill(moon_cut_, dark ? selected : key);
     Fill(meter_, dark ? 0x63f08f : 0x116067);
+    lv_obj_set_style_bg_color(forecast_, lv_color_hex(dark ? 0x63f08f : 0x86bfe9),
+                              LV_PART_SCROLLBAR);
     lv_obj_invalidate(face_);
 }
 
@@ -362,7 +382,10 @@ void RobotPanel::Event(lv_event_t* e) {
     auto& p = *static_cast<RobotPanel*>(lv_event_get_user_data(e));
     auto* obj = lv_event_get_current_target_obj(e);
     if (lv_event_get_code(e) == LV_EVENT_DRAW_MAIN) {
-        p.DrawFace(lv_event_get_layer(e));
+        if (obj == p.face_)
+            p.DrawFace(lv_event_get_layer(e));
+        else
+            p.DrawHour(lv_event_get_layer(e), obj);
         return;
     }
     p.active_time_ = lv_tick_get();
@@ -375,6 +398,12 @@ void RobotPanel::Event(lv_event_t* e) {
     } else if (obj == p.face_) {
         if (p.state_.idle && !p.state_.muted_mic)
             p.handler_(A::Talk);
+    } else if (obj == p.forecast_) {
+        if (auto* input = lv_indev_active()) {
+            lv_point_t point;
+            lv_indev_get_point(input, &point);
+            p.PageForecast(point.x < p.width_ / 2 ? -1 : 1);
+        }
     } else if (obj == p.subtitle_) {
         auto* input = lv_indev_active();
         if (input && p.pages() > 1) {
@@ -514,6 +543,29 @@ void RobotPanel::Paginate() {
     ShowPage();
 }
 
+int RobotPanel::first_hour_index() const {
+    const int cell = width_ / ForecastColumns();
+    return cell ? (lv_obj_get_scroll_x(forecast_) + cell / 2) / cell : 0;
+}
+
+void RobotPanel::PageForecast(int direction) {
+    // Leave one hour in common so the user can follow the time across pages.
+    const int cols = ForecastColumns();
+    const int first =
+        std::clamp(first_hour_index() + direction * (cols - 1), 0, ClockFace::kHours - cols);
+    lv_obj_scroll_to_x(forecast_, first * (width_ / cols), LV_ANIM_ON);
+}
+
+bool RobotPanel::SwipeForecast(lv_point_t start, lv_point_t end) {
+    const int dx = end.x - start.x;
+    if (!showing_clock() || drawer_open_ || state_.asleep || state_.network || alert_visible() ||
+        !lv_obj_is_visible(forecast_) || !lv_obj_hit_test(forecast_, &start) || std::abs(dx) < 24 ||
+        std::abs(dx) <= std::abs(end.y - start.y))
+        return false;
+    PageForecast(dx < 0 ? 1 : -1);
+    return true;
+}
+
 void RobotPanel::Standby(const std::string& hint, const ClockFace& clock) {
     if (clock_ != clock) {
         clock_ = clock;
@@ -531,6 +583,7 @@ void RobotPanel::ShowPage() {
     const bool standby = showing_clock();
     for (auto* label : captions_)
         Visible(label, false);
+    Visible(forecast_, standby);
     Visible(meter_, !standby && pages() > 1);
     Visible(hint_, standby && !hint_text_.empty());
     Visible(alert_, state_.idle && state_.reminder_id && text_.empty() && !state_.asleep &&
@@ -538,7 +591,19 @@ void RobotPanel::ShowPage() {
     lv_obj_invalidate(face_);
     if (standby) {
         const int h = std::clamp<int>(lv_font_get_line_height(font_) + 8, 32, 40);
-        Place(face_, 0, kHeader, width_, height_ - kHeader - h);
+        const int height = height_ - kHeader - h;
+        Place(face_, 0, kHeader, width_, height);
+        const int strip = std::clamp(height / 3, width_ > height_ ? 69 : 78, 96);
+        const int cell = width_ / ForecastColumns();
+        Place(forecast_, 0, height - strip, width_, strip);
+        for (int i = 0; i < ClockFace::kHours; ++i) {
+            auto* item = lv_obj_get_child(forecast_, i);
+            Place(item, i * cell, 0, cell, strip);
+            // LVGL may snap the final hour to the left edge, leaving the rest empty.
+            lv_obj_set_flag(item, LV_OBJ_FLAG_SNAPPABLE,
+                            i <= ClockFace::kHours - ForecastColumns());
+        }
+        lv_obj_scroll_to_x(forecast_, 0, LV_ANIM_OFF);
         Visible(subtitle_, !hint_text_.empty());
         Place(subtitle_, 0, height_ - h, width_, h);
         lv_obj_set_width(hint_, width_ - 2 * kPadding);

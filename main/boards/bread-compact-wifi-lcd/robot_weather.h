@@ -6,6 +6,9 @@
 #include <mutex>
 #include <string>
 
+// The cache can straddle one hour boundary before the next refresh.
+using ForecastCache = std::array<Sky, ClockFace::kHours + 1>;
+
 // Coordinates are integer tenths of a degree. No precise GPS or arbitrary URLs are stored.
 class RobotWeather {
 public:
@@ -26,7 +29,7 @@ private:
     bool busy_ = false;
     int64_t next_ = 0, expires_ = 0;
     Sky current_;
-    std::array<Sky, 13> forecast_{};
+    ForecastCache forecast_{};
     int64_t base_hour_ = 0;
     uint32_t revision_ = 0;
 };

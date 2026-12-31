@@ -32,6 +32,7 @@ public:
     ~RobotMirror();
     Result Poll(uint32_t previous, Packet& packet);
     Result Tap(uint32_t layout, uint32_t x, uint32_t y);
+    bool CanTouch(uint32_t layout, uint32_t x, uint32_t y) const;
 
 private:
     static void Flush(lv_event_t* e);

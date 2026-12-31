@@ -30,7 +30,7 @@ public:
     bool HasPanel() const { return panel_.ready(); }
     const PanelState& controls() const { return controls_; }
     void RefreshControls();
-    RobotMirror::Result ScreenRequest(const uint32_t* request, bool tap,
+    RobotMirror::Result ScreenRequest(const uint32_t* request, size_t words,
                                       RobotMirror::Packet& packet);
     const char* ApplyControl(PanelAction action, int value);
     const char* touch_name() const { return touch_name_; }

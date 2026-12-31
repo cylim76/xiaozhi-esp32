@@ -140,7 +140,7 @@ void RobotPanel::DrawClock(lv_layer_t* layer) {
              lv_color_hex(night ? 0x224333 : 0x384d64),
              lv_color_hex(colors.bg),
              night};
-    const int split = h - std::clamp(h / 3, wide ? 69 : 78, 96);
+    const int split = h - lv_obj_get_height(forecast_);
     const int reserve = wide ? std::max(94, w / 3) : 0;
     const int xWeather = w - reserve / 2;
     int digitWidth = w - reserve - 24;
@@ -161,21 +161,28 @@ void RobotPanel::DrawClock(lv_layer_t* layer) {
         c.Label(w / 2 + 30, split - 28, text, font_, 96);
     }
     c.Line(8, split, w - 9, split, 1, c.accent);
-    const int count = std::clamp(w / 60, 1, 5);
-    for (int i = 0; i < count; ++i) {
-        const auto& s = clock_.next[i];
-        const int x = w * (2 * i + 1) / (2 * count);
-        if (clock_.hour >= 0)
-            std::snprintf(text, sizeof(text), "%02d:00", (clock_.hour + 2 * (i + 1)) % 24);
-        else
-            std::snprintf(text, sizeof(text), "--:--");
-        c.Label(x, split + 12, text, LV_FONT_DEFAULT, w / count);
-        c.Weather(x, (split + h) / 2, s, 1);
-        if (s.code >= 0)
-            std::snprintf(text, sizeof(text), "%d°", s.temp);
-        else
-            std::snprintf(text, sizeof(text), "--");
-        c.Label(x, h - 13, text, LV_FONT_DEFAULT, w / count);
-    }
-    c.Line(8, h - 1, w - 9, h - 1, 1, c.accent);
+}
+
+void RobotPanel::DrawHour(lv_layer_t* layer, lv_obj_t* cell) {
+    lv_area_t area;
+    lv_obj_get_coords(cell, &area);
+    const int w = lv_area_get_width(&area), h = lv_area_get_height(&area);
+    const int index = lv_obj_get_index(cell);
+    const auto& sky = clock_.hourly[index];
+    const auto colors = palette();
+    Canvas c{layer,       area.x1, area.y1, lv_color_hex(colors.text), {}, lv_color_hex(colors.bg),
+             state_.night};
+    char text[16];
+    const int hour = clock_.HourAt(index);
+    if (hour >= 0)
+        std::snprintf(text, sizeof(text), "%02d:00", hour);
+    else
+        std::snprintf(text, sizeof(text), "--:--");
+    c.Label(w / 2, 11, text, LV_FONT_DEFAULT, w);
+    c.Weather(w / 2, h / 2 - 1, sky, 1);
+    if (sky.code >= 0)
+        std::snprintf(text, sizeof(text), "%d°", sky.temp);
+    else
+        std::snprintf(text, sizeof(text), "--");
+    c.Label(w / 2, h - 15, text, LV_FONT_DEFAULT, w);
 }

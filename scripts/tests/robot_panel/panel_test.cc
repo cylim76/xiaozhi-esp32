@@ -68,6 +68,24 @@ uint32_t Frame() {
     return layout;
 }
 
+void MoveTo(int x, int y) {
+    // Invert the native -> display mapping. Feed physical (portrait) coordinates.
+    switch (lv_display_get_rotation(nullptr)) {
+        case LV_DISPLAY_ROTATION_0:
+            native = {x, y};
+            break;
+        case LV_DISPLAY_ROTATION_90:
+            native = {y, 319 - x};
+            break;
+        case LV_DISPLAY_ROTATION_180:
+            native = {239 - x, 319 - y};
+            break;
+        case LV_DISPLAY_ROTATION_270:
+            native = {239 - y, x};
+            break;
+    }
+}
+
 void Tap(int x, int y) {
     if (web) {
         using Result = RobotMirror::Result;
@@ -84,21 +102,7 @@ void Tap(int x, int y) {
         lv_timer_handler();
         return;
     }
-    // Invert the native -> display mapping. Feed physical (portrait) coordinates.
-    switch (lv_display_get_rotation(nullptr)) {
-        case LV_DISPLAY_ROTATION_0:
-            native = {x, y};
-            break;
-        case LV_DISPLAY_ROTATION_90:
-            native = {y, 319 - x};
-            break;
-        case LV_DISPLAY_ROTATION_180:
-            native = {239 - x, 319 - y};
-            break;
-        case LV_DISPLAY_ROTATION_270:
-            native = {239 - y, x};
-            break;
-    }
+    MoveTo(x, y);
     last = A::Count;
     lv_obj_update_layout(lv_screen_active());
     pressed = true;
@@ -113,6 +117,22 @@ void Advance(int ms) {
     lv_tick_inc(ms);
     lv_timer_handler();
     lv_obj_update_layout(lv_screen_active());
+}
+
+void Drag(int from, int to, int y) {
+    last = A::Count;
+    pressed = true;
+    for (int i = 0; i <= 12; ++i) {
+        MoveTo(from + (to - from) * i / 12, y);
+        lv_tick_inc(30);
+        lv_indev_read(input);
+    }
+    pressed = false;
+    lv_tick_inc(30);
+    lv_indev_read(input);
+    for (int i = 0; i < 40; ++i)
+        Advance(20);
+    assert(last == A::Count);
 }
 
 void Capture(const char* name, int angle) {
@@ -385,6 +405,9 @@ int main(int argc, char**) {
                 0,
                 {16, 1, true},
                 {{{16, 0, true}, {14, 2, true}, {12, 61, false}, {11, 3, false}, {10, 0, false}}}};
+            for (int j = 5; j < ClockFace::kHours; ++j)
+                face.hourly[j] = {static_cast<int16_t>(15 - j), static_cast<int16_t>(j % 4), false};
+            assert(face.HourAt(0) == 13 && face.HourAt(11) == 0 && face.HourAt(12) == 1);
             panel.Standby("请说：你好 / Hi ESP", face);
             theme();
             assert(panel.palette().bg == 0x0b1626 && panel.palette().text == 0xffffff);
@@ -405,6 +428,60 @@ int main(int argc, char**) {
             };
             assert(label("请说：你好 / Hi ESP"));
             Capture("clock", i);
+            const int y = height - 72;
+            const int columns = width == 240 ? 4 : 5;
+            const int end = ClockFace::kHours - columns;
+            assert(panel.first_hour_index() == 0);
+            assert(!panel.SwipeForecast({170, 60}, {45, 60}));
+            assert(!panel.SwipeForecast({170, y}, {169, y - 50}));
+            if (!web) {
+                Drag(width - 35, width / 2, y);
+                assert(panel.first_hour_index() > 0 && panel.first_hour_index() <= end);
+                const int shifted = panel.first_hour_index();
+                face.minute++;
+                panel.Standby("请说：你好 / Hi ESP", face);
+                assert(panel.first_hour_index() == shifted);
+                for (int j = 0; j < 6; ++j)
+                    Drag(width - 24, 24, y);
+                assert(panel.first_hour_index() == end);
+                for (int j = 0; j < 6; ++j)
+                    Drag(24, width - 24, y);
+                assert(panel.first_hour_index() == 0);
+            }
+            for (int first = 0; first < end; first += columns - 1) {
+                if (web) {
+                    auto layout = Frame();
+                    assert(web->CanTouch(layout, 35, y));
+                    assert(!web->CanTouch(layout + 1, 35, y));
+                    assert(!web->CanTouch(layout, width, y));
+                    assert(panel.SwipeForecast({width - 35, y}, {35, y}));
+                } else {
+                    Tap(width - 30, y);
+                    assert(last == A::Count);
+                }
+                for (int j = 0; j < 30; ++j)
+                    Advance(20);
+                assert(panel.first_hour_index() == first + columns - 1);
+            }
+            Capture("later", i);
+            Tap(width - 20, y);
+            Advance(600);
+            assert(last == A::Count && panel.first_hour_index() == end);
+            if (!web) {
+                Drag(35, width - 35, y);
+                assert(panel.first_hour_index() < end);
+            }
+            for (int j = 0; j < 4; ++j) {
+                Tap(24, y);
+                for (int k = 0; k < 30; ++k)
+                    Advance(20);
+                assert(last == A::Count);
+            }
+            assert(panel.first_hour_index() == 0);
+            Advance(1000);
+            Tap(width / 2, 75);
+            Tap(width / 2, 75);
+            assert(last == A::Talk);
             panel.Standby("请说：你好 / 오픈클로", face);
             Advance(200);
             bool checked_korean = false;
@@ -455,6 +532,7 @@ int main(int argc, char**) {
             panel.Sync(state);
             Advance(90);
             assert(panel.alert_visible());
+            assert(!panel.SwipeForecast({170, y}, {45, y}));
             Tap(40, height - 25);
             assert(last == A::Later);
             Tap(width - 40, height - 25);

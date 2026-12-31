@@ -345,10 +345,10 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     <button type="button" id="mirrorClose" aria-label="关闭虚拟触摸屏" autofocus>×</button>
   </div>
   <div id="mirrorStage">
-    <canvas id="mirrorCanvas" width="240" height="320" aria-label="机器人实时屏幕，轻点画面进行操作"></canvas>
+    <canvas id="mirrorCanvas" width="240" height="320" aria-label="机器人实时屏幕，轻点操作，左右滑动天气预报"></canvas>
     <div id="mirrorMask">正在连接机器人…</div><i id="mirrorTap"></i>
   </div>
-  <div class="mirror-foot"><span id="mirrorStatus" role="status">连接中</span><span id="mirrorTip">轻点操作 · 双击时钟对话</span></div>
+  <div class="mirror-foot"><span id="mirrorStatus" role="status">连接中</span><span id="mirrorTip">滑动天气 · 双击时钟对话</span></div>
 </dialog>
 <script src="/wake-pinyin.js"></script>
 <script>
@@ -1114,18 +1114,18 @@ document.querySelector('#form').onsubmit=e=>{e.preventDefault();const text=input
         size.textContent=w+' × '+h;
         status.textContent=format===2?'已息屏':'实时画面';
         mask.textContent=format===2?'轻点屏幕唤醒机器人':'';
-        tip.textContent=format===2?'首次点击仅唤醒':'轻点操作 · 双击时钟对话';
+        tip.textContent=format===2?'首次点击仅唤醒':'滑动天气 · 双击时钟对话';
     }
     async function update(id){
         if(id!==run||!dialog.open||document.hidden||request)return;
         const tap=taps.shift();
         const words=tap&&tap.layout===layout&&performance.now()-tap.time<450
-            ?[layout,tap.x,tap.y]:[sequence];
+            ?[layout,...tap.points]:[sequence];
         const body=new DataView(new ArrayBuffer(words.length*4));
         words.forEach((word,i)=>body.setUint32(4*i,word,true));
         const controller=request=new AbortController();
         const timeout=setTimeout(()=>controller.abort(),2200);
-        let delay=words.length===3?35:115;
+        let delay=words.length>1?35:115;
         try{
             const response=await fetch('/api/screen',{method:'POST',body:body.buffer,
                 headers:{'X-Robot-Screen':'1'},signal:controller.signal,cache:'no-store'});
@@ -1170,11 +1170,17 @@ document.querySelector('#form').onsubmit=e=>{e.preventDefault();const text=input
         const start=down;
         if(!start||start.pointer!==e.pointerId)return;
         down=null;
-        if(!layout||Math.hypot(start.x-e.clientX,start.y-e.clientY)>12||taps.length>=2)return;
+        if(!layout||taps.length>=2)return;
         const rect=canvas.getBoundingClientRect(),x=e.clientX-rect.left,y=e.clientY-rect.top;
-        if(x<0||y<0||x>=rect.width||y>=rect.height)return;
-        taps.push({layout,x:Math.floor(x*canvas.width/rect.width),
-            y:Math.floor(y*canvas.height/rect.height),time:performance.now()});
+        const dx=e.clientX-start.x,dy=e.clientY-start.y;
+        const drag=Math.hypot(dx,dy)>12;
+        if(drag&&(Math.abs(dx)<=Math.abs(dy)||Math.abs(dx)*canvas.width<24*rect.width))return;
+        if(!drag&&(x<0||y<0||x>=rect.width||y>=rect.height))return;
+        const point=(x,y)=>[
+            Math.max(0,Math.min(canvas.width-1,Math.floor(x*canvas.width/rect.width))),
+            Math.max(0,Math.min(canvas.height-1,Math.floor(y*canvas.height/rect.height)))];
+        const points=drag?[...point(start.x-rect.left,start.y-rect.top),...point(x,y)]:point(x,y);
+        taps.push({layout,points,time:performance.now()});
         const ring=el('mirrorTap');
         ring.style.left=x+'px';ring.style.top=y+'px';
         ring.animate?.([{opacity:1,transform:'scale(.5)'},{opacity:0,transform:'scale(1.6)'}],300);
@@ -1490,9 +1496,10 @@ static esp_err_t WeatherHandler(httpd_req_t* req) {
 esp_err_t TextChatServer::ScreenHandler(httpd_req_t* req) {
     if (!SameOriginRequest(req))
         return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Same origin required");
-    // Little-endian uint32 words: [last sequence] or [layout, x, y].
-    uint32_t request[3]{};
-    if (req->content_len != sizeof(uint32_t) && req->content_len != sizeof(request))
+    // Little-endian words: [sequence], [layout, x, y], or [layout, x0, y0, x1, y1].
+    uint32_t request[5]{};
+    if (req->content_len != sizeof(uint32_t) && req->content_len != 3 * sizeof(uint32_t) &&
+        req->content_len != sizeof(request))
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid screen request");
     size_t offset = 0;
     while (offset < req->content_len) {
@@ -1506,7 +1513,7 @@ esp_err_t TextChatServer::ScreenHandler(httpd_req_t* req) {
     using Result = RobotMirror::Result;
     RobotMirror::Packet packet;
     auto* display = GetInstance().display_;
-    auto result = display ? display->ScreenRequest(request, offset == sizeof(request), packet)
+    auto result = display ? display->ScreenRequest(request, offset / sizeof(uint32_t), packet)
                           : Result::Unsupported;
     httpd_resp_set_type(req, "application/octet-stream");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");

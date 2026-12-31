@@ -14,6 +14,8 @@ struct ClockFace {
     int hour = -1;
     int minute = 0;
     Sky now;
-    std::array<Sky, 5> next{};
+    static constexpr int kHours = 13;
+    std::array<Sky, kHours> hourly{};
+    int HourAt(int index) const { return hour < 0 ? -1 : (hour + index) % 24; }
     bool operator==(const ClockFace&) const = default;
 };

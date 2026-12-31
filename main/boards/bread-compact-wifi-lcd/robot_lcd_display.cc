@@ -71,12 +71,23 @@ void RobotLcdDisplay::SetupUI() {
 #endif
 }
 
-RobotMirror::Result RobotLcdDisplay::ScreenRequest(const uint32_t* request, bool tap,
+RobotMirror::Result RobotLcdDisplay::ScreenRequest(const uint32_t* request, size_t words,
                                                    RobotMirror::Packet& packet) {
     if (!Lock(30))
         return RobotMirror::Result::Busy;
-    auto result =
-        tap ? mirror_.Tap(request[0], request[1], request[2]) : mirror_.Poll(request[0], packet);
+    using Result = RobotMirror::Result;
+    auto result = Result::Stale;
+    if (words == 1) {
+        result = mirror_.Poll(request[0], packet);
+    } else if (words == 3) {
+        result = mirror_.Tap(request[0], request[1], request[2]);
+    } else if (words == 5 && mirror_.CanTouch(request[0], request[1], request[2]) &&
+               mirror_.CanTouch(request[0], request[3], request[4])) {
+        // Only the weather strip accepts a swipe. Never convert a drag into a button press.
+        panel_.SwipeForecast({int(request[1]), int(request[2])},
+                             {int(request[3]), int(request[4])});
+        result = Result::Unchanged;
+    }
     Unlock();
     return result;
 }

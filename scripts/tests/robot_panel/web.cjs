@@ -122,8 +122,8 @@ async function testMirror(page, el) {
         assert.equal(req.method(), 'POST');
         assert.equal(req.headers()['x-robot-screen'], '1');
         assert.equal(req.headers().origin, 'http://robot.test');
-        if (data.length === 12) {
-            taps.push([0, 4, 8].map(i => data.readUInt32LE(i)));
+        if (data.length === 12 || data.length === 20) {
+            taps.push(Array.from({length:data.length / 4}, (_,i) => data.readUInt32LE(4*i)));
             return route.fulfill({status: 204});
         }
         assert.equal(data.length, 4);
@@ -156,6 +156,19 @@ async function testMirror(page, el) {
         const [gen, px, py] = taps.at(-1);
         assert.equal(layout, gen);
         assert(Math.abs(px - w * .84) < 2 && Math.abs(py - h * .12) < 2);
+        for (const [from, to] of [[.8,.2],[.2,.8]]) {
+            const cy = rect.y + rect.height * .72;
+            await page.mouse.move(rect.x + rect.width * from, cy);
+            await page.mouse.down();
+            await page.mouse.move(rect.x + rect.width * to, cy, {steps:6});
+            await page.mouse.up();
+            await waitForTaps(++count);
+            const [id, sx, sy, ex, ey] = taps.at(-1);
+            assert.equal(id, layout);
+            assert(Math.abs(sx - w * from) < 2 && Math.abs(ex - w * to) < 2);
+            assert.equal(sy, ey);
+            assert(Math.abs(sy - h * .72) < 2);
+        }
         [w, h] = [h, w];
         mode = 1;
         layout++;
@@ -205,7 +218,7 @@ async function testMirror(page, el) {
         }
     }
     await el('mirrorClose').click();
-    console.log('PASS virtual touch with real pointer events, scaling, RGB565/RLE, privacy and reconnect');
+    console.log('PASS virtual taps, horizontal weather swipes, scaling, RGB565/RLE, privacy and reconnect');
 }
 
 

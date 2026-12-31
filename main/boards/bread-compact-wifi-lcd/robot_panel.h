@@ -74,6 +74,8 @@ public:
     void HideSubtitles(bool hide);
     bool TurnPage(int delta);
     void Standby(const std::string& hint, const ClockFace& clock);
+    bool SwipeForecast(lv_point_t start, lv_point_t end);
+    int first_hour_index() const;
     bool alert_visible() const { return alert_ && !lv_obj_has_flag(alert_, LV_OBJ_FLAG_HIDDEN); }
     void Tick();
     bool asleep() const { return state_.asleep; }
@@ -92,6 +94,9 @@ private:
     static void Animate(lv_timer_t* t);
     void DrawFace(lv_layer_t* layer);
     void DrawClock(lv_layer_t* layer);
+    void DrawHour(lv_layer_t* layer, lv_obj_t* cell);
+    int ForecastColumns() const { return width_ > height_ ? 5 : 4; }
+    void PageForecast(int direction);
     void Paginate();
     void ShowPage();
     void Theme();
@@ -100,6 +105,7 @@ private:
     lv_obj_t* Button(lv_obj_t* parent, const char* symbol, PanelAction action);
     lv_obj_t* Get(PanelAction a) const { return buttons_[static_cast<size_t>(a)]; }
     std::array<lv_obj_t*, static_cast<size_t>(PanelAction::Count)> buttons_{};
+    lv_obj_t* forecast_ = nullptr;
     lv_obj_t *face_ = nullptr, *subtitle_ = nullptr, *meter_ = nullptr;
     std::array<lv_obj_t*, 3> captions_{};
     int rows_ = 3;

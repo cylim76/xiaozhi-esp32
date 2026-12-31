@@ -179,8 +179,12 @@ void RobotMirror::Packet::Compress() {
     size = sizeof(Header) + runs * 4;
 }
 
+bool RobotMirror::CanTouch(uint32_t layout, uint32_t x, uint32_t y) const {
+    return ready_ && Current() && layout == layout_ && x < width_ && y < height_ && !pending_;
+}
+
 RobotMirror::Result RobotMirror::Tap(uint32_t layout, uint32_t x, uint32_t y) {
-    if (!ready_ || !Current() || layout != layout_ || x >= width_ || y >= height_ || pending_)
+    if (!CanTouch(layout, x, y))
         return Result::Stale;
     // LVGL rotates pointer reports from the native 240x320 panel into logical coordinates.
     const int px = x, py = y;

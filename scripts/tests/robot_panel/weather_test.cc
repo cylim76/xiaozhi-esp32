@@ -133,9 +133,9 @@ int main() {
     Run();
     assert(urls.size() == 5);
     assert(urls[1].find("hourly=temperature_2m,weather_code,is_day") != std::string::npos);
-    assert(urls[1].find("forecast_hours=13") != std::string::npos);
+    assert(urls[1].find("forecast_hours=14") != std::string::npos);
     Sky current;
-    std::array<Sky, 13> hours{};
+    ForecastCache hours{};
     const auto payload = R"({"current":{"temperature_2m":10.9,"weather_code":1,"is_day":0},
             "hourly":{"temperature_2m":[1,null,-4.7],"weather_code":[61,0,71],"is_day":[0,0,1]}})";
     assert(!Parse(payload, &current, &hours).empty());
@@ -143,6 +143,21 @@ int main() {
     assert(hours[0].code == 61 && !hours[0].day && hours[1].code == -1);
     assert(hours[2].code == 71 && hours[2].temp == -5 && hours[2].day);
     assert(hours[3].code == -1 && hours[12].code == -1);
+    ClockFace face;
+    face.hour = 22;
+    FillHours(hours, 0, face);
+    assert(face.hourly.size() == 13 && face.hourly[1].code == -1);
+    for (int i = 0; i < 14; ++i)
+        hours[i].temp = i;
+    FillHours(hours, 0, face);
+    for (int i = 0; i < 13; ++i) {
+        assert(face.hourly[i].temp == i);
+        assert(face.HourAt(i) == (22 + i) % 24);
+    }
+    face.hour = 23;
+    FillHours(hours, 1, face);
+    assert(face.hourly.front().temp == 1 && face.hourly.back().temp == 13);
+    assert(face.HourAt(1) == 0 && face.HourAt(12) == 11);
     assert(Parse("invalid").empty());
     assert(Parse(R"({"current":{"temperature_2m":null,"weather_code":1}})").empty());
 }
