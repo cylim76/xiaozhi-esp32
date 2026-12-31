@@ -8,7 +8,9 @@ async function testOffice(page, el, waitText) {
     const saves = [];
     let enabled = false, configured = false;
     let fail = true, codes = 0, reads = 0;
-    const status = () => ({office:true, enabled, configured});
+    let speak=true, approved=false;
+    const status = () => ({office:true, enabled, configured, speak, device:configured?'1234abcd':'',
+        state:enabled ? (approved ? 'approved' : 'pending') : 'off'});
     await page.route('**/api/inventory/config', async route => {
         const request = route.request();
         assert.equal(request.headers()['x-robot-screen'], '1');
@@ -24,20 +26,20 @@ async function testOffice(page, el, waitText) {
         saves.push(body);
         if (body.enabled && fail)
             return route.fulfill({status:400, body:'无法连接 EnterpriseAI Server，请检查公司网络。'});
-        const restart = enabled !== body.enabled;
+        speak = body.speak;
         enabled = body.enabled;
         if (enabled) configured = !body.clear && !body.usb_only;
-        return route.fulfill({json:{...status(),restart,message:enabled ? '设备已登记，请批准。' : '已关闭办公助手。'}});
+        return route.fulfill({json:{...status(),message:enabled ? '设备已登记，请批准。' : '已关闭办公助手。'}});
     });
-    const toggle = page.getByRole('switch',{name:'办公模式'});
+    const toggle = page.getByRole('switch',{name:'启用办公助手'});
     const fillCode = async () => {
         await el('officeCode').click();
         await waitText('inventoryResult','60 秒');
-        await el('inventoryCode').fill('12AB34cd');
+        await el('inventoryCode').fill('0025');
     };
     assert.equal(await el('inventoryTab').innerText(), '办公助手');
     await el('inventoryTab').click();
-    await waitText('officeState','当前为家庭模式');
+    await waitText('officeState','当前已关闭');
     assert(!await toggle.isChecked());
     assert(await el('inventoryAddress').isHidden());
     const box = await toggle.boundingBox();
@@ -45,7 +47,7 @@ async function testOffice(page, el, waitText) {
     await page.mouse.down();
     await page.mouse.move(box.x + 38, box.y + 12, {steps:5});
     await page.mouse.up();
-    await waitText('officeState','进入办公模式');
+    await waitText('officeState','立即开启');
     assert(await toggle.isChecked());
     await el('inventorySave').click();
     await waitText('inventoryResult','请输入');
@@ -54,6 +56,12 @@ async function testOffice(page, el, waitText) {
     await el('inventorySave').click();
     await waitText('inventoryResult','HTTPS');
     assert.equal(saves.length,0);
+    await el('inventoryAddress').fill('http://192.168.1.5:18080');
+    await waitText('inventoryResult','明文');
+    await el('inventorySave').click();
+    await waitText('inventoryResult','4 位数字');
+    assert.equal(await el('inventoryCode').getAttribute('inputmode'),'numeric');
+    await el('officeSpeak').click();
     await el('inventoryAddress').fill('https://office.example/api/');
     assert(!await el('inventoryResult').evaluate(el => el.hasAttribute('data-error')));
     for (const width of [320, 390, 900]) {
@@ -65,30 +73,36 @@ async function testOffice(page, el, waitText) {
     await waitText('inventoryResult','无法连接 EnterpriseAI Server');
     assert.equal(await el('inventoryCode').inputValue(),'');
     assert.equal(await el('inventoryAddress').inputValue(),'https://office.example/api/');
-    assert.equal(saves[0].code,'12ab34cd');
+    assert.equal(saves[0].code,'0025');
     assert(!enabled && await el('inventorySave').isEnabled());
     fail = false;
     await fillCode();
     await el('inventorySave').click();
-    await waitText('inventoryResult','正在重启');
-    assert(await toggle.isDisabled());
-    await waitText('inventoryResult','已切换至办公模式');
+    await waitText('officeSummary','等待批准');
+    assert(!(await el('officeSpeak').isChecked()));
+    assert((await el('officeSummary').innerText()).includes('1234abcd'));
     assert((await el('inventoryResult').innerText()).includes('设备已登记'));
     assert(enabled && configured && await toggle.isChecked());
     assert.equal(saves[1].address,'https://office.example/api/');
     assert.equal(await el('inventoryAddress').inputValue(),'');
+    approved=true;
+    await waitText('officeSummary','已批准');
     assert(reads >= 2);
     fail = true;
     await el('inventoryAddress').fill('https://new.example');
     await toggle.click();
     await fillCode();
     await el('inventorySave').click();
-    await waitText('inventoryResult','已切换至家庭模式');
-    assert.deepEqual(saves[2],{enabled:false,address:'',code:'12ab34cd'});
+    await waitText('officeState','当前已关闭');
+    assert.deepEqual(saves[2],{enabled:false,address:'',code:'0025',speak:false});
     assert(!enabled && configured && !await toggle.isChecked());
     assert.equal(codes,3);
+    // Simulate the same device being enabled from the touchscreen.
+    enabled=true;
+    await waitText('officeState','当前已开启');
+    assert(await toggle.isChecked());
     await el('displayTab').click();
-    console.log('PASS office switch, unreachable API, verification, reconnect and offline disable');
+    console.log('PASS office live sync, 4-digit code, API errors, approval, speech and offline disable');
 }
 
 async function testMirror(page, el) {

@@ -3,16 +3,25 @@
 
 #if CONFIG_ROBOT_OFFICE_USB
 
+#include <esp_tls_errors.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/task.h>
+#include <cerrno>
+#include <new>
+#include <optional>
 #include "application.h"
 #include "audio_codec.h"
 #include "board.h"
+#include "display.h"
 #include "mcp_server.h"
-#include "office_usb.h"
 #include "office_settings.h"
+#include "office_usb.h"
 #include "settings.h"
 
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
+#include <esp_log.h>
 #include <esp_random.h>
 #include <esp_timer.h>
 #include <mbedtls/ssl.h>
@@ -48,6 +57,11 @@ struct Profile {
 
 std::mutex mutex;
 std::string pending_selection;
+Status current;
+uint32_t revision = 0;
+int64_t refresh_at = 0;
+bool usb_profile = false;
+thread_local bool pin_mismatch = false;
 thread_local const std::string* connecting_pin = nullptr;
 
 using office_settings::Alnum;
@@ -70,6 +84,7 @@ int VerifyPinnedLeaf(void* context, mbedtls_x509_crt* leaf, int depth, uint32_t*
     constexpr std::string_view hex = "0123456789abcdef";
     for (size_t i = 0; i < digest.size(); ++i) {
         if ((*pin)[2 * i] != hex[digest[i] >> 4] || (*pin)[2 * i + 1] != hex[digest[i] & 0x0f]) {
+            pin_mismatch = true;
             return MBEDTLS_ERR_X509_FATAL_ERROR;
         }
     }
@@ -134,7 +149,9 @@ HttpHandle OpenClient(const Profile& profile, const std::string& url,
     esp_http_client_config_t config{};
     config.url = url.c_str();
     config.method = HTTP_METHOD_POST;
-    config.crt_bundle_attach = profile.pin.empty() ? esp_crt_bundle_attach : AttachPinnedVerifier;
+    if (profile.address.starts_with("https://"))
+        config.crt_bundle_attach =
+            profile.pin.empty() ? esp_crt_bundle_attach : AttachPinnedVerifier;
     config.disable_auto_redirect = true;
     config.timeout_ms = url.ends_with("/api/devices/register") ? 5000 : 16000;
     config.event_handler = on_event;
@@ -148,6 +165,7 @@ HttpHandle OpenClient(const Profile& profile, const std::string& url,
 }
 
 esp_err_t OpenConnection(esp_http_client_handle_t http, const Profile& profile, size_t length) {
+    pin_mismatch = false;
     connecting_pin = &profile.pin;
     const auto result = esp_http_client_open(http, length);
     connecting_pin = nullptr;
@@ -179,21 +197,35 @@ std::expected<CJsonUniquePtr, std::string> Post(const Profile& profile, const ch
         }
     }
     if (OpenConnection(handle, profile, body.size()) != ESP_OK) {
-        return std::unexpected(kUnreachable);
+        int error = 0, flags = 0;
+        auto tls = esp_http_client_get_and_clear_last_tls_error(handle, &error, &flags);
+        if (pin_mismatch)
+            return std::unexpected("服务器证书与已保存的指纹不一致，请向管理员核对新证书。");
+        if (tls == ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME)
+            return std::unexpected("服务器域名解析失败，请核对域名和 DNS。");
+        if (profile.address.starts_with("https://") && (flags || error))
+            return std::unexpected(
+                "HTTPS 验证失败，请检查日期、域名及证书链。私有证书请核对指纹。");
+        if (tls == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT ||
+            esp_http_client_get_errno(handle) == ETIMEDOUT)
+            return std::unexpected("连接服务器超时，请检查网络与端口。");
+        return std::unexpected("无法连接 EnterpriseAI Server，请检查地址、端口和网络。");
     }
     for (size_t sent = 0; sent < body.size();) {
         const auto count = esp_http_client_write(
             handle, body.data() + sent, std::min<size_t>(4096, body.size() - sent));
-        if (count <= 0) {
-            return std::unexpected(kUnreachable);
-        }
+        if (count <= 0)
+            return std::unexpected("向库存服务发送请求失败，请检查网络连接。");
         sent += count;
     }
     const auto length = esp_http_client_fetch_headers(handle);
     const auto status = esp_http_client_get_status_code(handle);
-    if (length < 0 || length > kMaxResponse || status < 100) {
-        return std::unexpected(kUnreachable);
-    }
+    if (status == 404)
+        return std::unexpected("服务器缺少此接口，请核对 API 地址并更新 EnterpriseAI Server。");
+    if (status >= 300 && status < 400)
+        return std::unexpected("服务器返回了重定向，请填写最终 API 地址。");
+    if (length < 0 || length > kMaxResponse || status < 100)
+        return std::unexpected("未收到有效响应头，请检查服务器与连接超时。");
     std::string response;
     char block[512];
     const auto deadline = esp_timer_get_time() + 18'000'000;
@@ -216,12 +248,10 @@ std::expected<CJsonUniquePtr, std::string> Post(const Profile& profile, const ch
     }
     if (status != 200) {
         const auto message = Field(cJSON_GetObjectItemCaseSensitive(json.get(), "error"), "message");
-        if (status == 403 && message.empty()) {
-            return std::unexpected("请核对企业 HTTPS 与办公小智授权。");
-        }
-        if (status == 404) {
-            return std::unexpected("Server 尚无办公 Wi-Fi 语音接口。");
-        }
+        if (status == 403)
+            return std::unexpected("请检查办公小智授权状态和服务器接入方式。");
+        if (status == 401)
+            return std::unexpected("设备凭据无效，请重新登记。");
         return std::unexpected(message.empty() ? "企业库存请求失败。" : std::string(message.substr(0, 240)));
     }
     return json;
@@ -234,7 +264,11 @@ bool HasAddress() {
     return !ReadProfile().address.empty();
 }
 
-static std::expected<std::string, std::string> Register(const Profile& profile) {
+struct Enrollment {
+    std::string state, id;
+};
+
+static std::expected<Enrollment, std::string> Register(const Profile& profile) {
     if (!WifiManager::GetInstance().IsConnected())
         return std::unexpected(kUnreachable);
     const auto uuid = Board::GetInstance().GetUuid();
@@ -258,28 +292,85 @@ static std::expected<std::string, std::string> Register(const Profile& profile) 
         return std::unexpected("办公设备登记响应版本不符。");
     }
     const auto status = Field(root, "status");
-    if (status == "approved") {
-        return "已连接 EnterpriseAI Server，设备已获批准。短按 BOOT 可查询库存。";
-    }
-    if (status == "revoked") {
-        return std::unexpected("办公设备已被撤销，请联系管理员。");
-    }
     const auto id = Field(root, "device_id");
-    if (status == "pending" && id.size() == 32) {
-        return "设备已登记，请批准编号后八位 " + std::string(id.substr(24)) + " 的办公小智。";
+    if (!ValidId(id) || (status != "approved" && status != "pending" && status != "revoked"))
+        return std::unexpected("办公设备登记响应无效。");
+    return Enrollment{std::string(status), std::string(id.substr(24))};
+}
+
+static void UpdateEnrollment(const Enrollment& result) {
+    current.state = result.state;
+    current.device = result.id;
+    current.detail = result.state == "approved"  ? "设备已批准，可直接对小智说查库存。"
+                     : result.state == "pending" ? "设备已登记，请在管理后台按编号批准。"
+                                                 : "授权已撤销，请联系管理员。";
+    refresh_at = esp_timer_get_time() + (result.state == "pending" ? 5000000 : 60000000);
+}
+
+Status ReadStatus() {
+    std::lock_guard lock(mutex);
+    return current;
+}
+
+static void ApplyEnabled(bool enabled) {
+    ++revision;
+    current.enabled = enabled;
+    current.state = !enabled ? "off" : current.configured ? "connecting" : "usb";
+    current.detail.clear();
+    pending_selection.clear();
+    refresh_at = 0;
+    office_usb::SetEnabled(enabled);
+}
+
+void Restore() {
+    std::lock_guard lock(mutex);
+    current.configured = !ReadProfile().address.empty();
+    Settings prefs(office_usb::kSettings);
+    current.speak = prefs.GetBool("office_speak", true);
+    usb_profile =
+        prefs.GetBool("office_usb", !current.configured && office_usb::EnterpriseEnabled());
+    ApplyEnabled(office_usb::EnterpriseEnabled());
+}
+
+// The physical drawer can switch an existing pairing even when the server is offline.
+const char* Toggle() {
+    if (!office_usb::BeginSettings())
+        return "请在小智待命时切换";
+    const char* error = nullptr;
+    {
+        std::lock_guard lock(mutex);
+        if (!current.enabled && !current.configured && !usb_profile) {
+            error = "请先在网页连接办公助手";
+        } else {
+            const bool enabled = !current.enabled;
+            nvs_handle_t handle;
+            const auto opened = nvs_open(office_usb::kSettings, NVS_READWRITE, &handle);
+            if (opened == ESP_OK) {
+                if (nvs_set_u8(handle, office_usb::kOfficeKey, enabled) == ESP_OK &&
+                    nvs_commit(handle) == ESP_OK)
+                    ApplyEnabled(enabled);
+                else
+                    error = "未能保存办公助手开关";
+                nvs_close(handle);
+            } else {
+                error = "无法打开办公助手设置";
+            }
+        }
     }
-    return std::unexpected("办公设备登记响应无效。");
+    office_usb::EndSettings();
+    return error;
 }
 
 std::expected<std::string, std::string> Configure(bool enabled, std::string address,
                                                   std::string model, std::string pin, bool clear,
-                                                  bool usb_only) {
+                                                  bool usb_only, bool speak) {
     // The web handler reserves the recording path. Never hold this mutex over HTTPS.
     if (office_usb::RecordingBusy())
         return std::unexpected("请等本次录音查询结束再改设置。");
     if (clear && !enabled)
         return std::unexpected("关闭办公助手时会保留原设置。");
 
+    std::optional<Enrollment> enrollment;
     std::string saved;
     std::string message = "已关闭办公助手，保留已保存的连接设置。";
     if (enabled && (clear || usb_only)) {
@@ -290,7 +381,7 @@ std::expected<std::string, std::string> Configure(bool enabled, std::string addr
     } else if (enabled) {
         const bool reuse = address.empty();
         if (!reuse && !office_settings::NormalizeAddress(address))
-            return std::unexpected("请填写 EnterpriseAI Server 的 HTTPS 根地址或 /api 地址。");
+            return std::unexpected("请填写 HTTPS 根地址或内网模拟服务的 HTTP 私有 IPv4 地址。");
         if (!ValidModel(model))
             return std::unexpected("型号格式无效。");
         std::erase(pin, ':');
@@ -312,6 +403,8 @@ std::expected<std::string, std::string> Configure(bool enabled, std::string addr
             if (profile.credential.empty())
                 return std::unexpected("无法生成办公设备凭据。");
         }
+        if (profile.address.starts_with("http://") && !pin.empty())
+            return std::unexpected("HTTP 模拟实例不能填写 HTTPS 指纹。");
         if (!model.empty())
             profile.model = std::move(model);
         if (!pin.empty())
@@ -319,11 +412,13 @@ std::expected<std::string, std::string> Configure(bool enabled, std::string addr
         auto reply = Register(profile);
         if (!reply)
             return std::unexpected(reply.error());
-        message = std::move(*reply);
+        if (reply->state == "revoked")
+            return std::unexpected("办公设备授权已撤销，请联系管理员。");
+        enrollment = std::move(*reply);
         saved = profile.address + '\n' + profile.model + '\n' + profile.credential + '\n' + profile.pin;
     }
 
-    // A failed connection must leave both the current profile and mode alone.
+    // A failed connection must leave the saved pairing and switch unchanged.
     auto& app = Application::GetInstance();
     if (app.IsCriticalActionActive() || app.GetDeviceState() != kDeviceStateIdle)
         return std::unexpected("请在机器人待命时保存。");
@@ -338,7 +433,11 @@ std::expected<std::string, std::string> Configure(bool enabled, std::string addr
         } else if (!saved.empty()) {
             error = nvs_set_str(handle, kProfileKey, saved.c_str());
         }
-        if (error == ESP_OK && enabled != office_usb::IsOfficeMode())
+        if (error == ESP_OK && enabled)
+            error = nvs_set_u8(handle, "office_usb", usb_only || clear);
+        if (error == ESP_OK)
+            error = nvs_set_u8(handle, "office_speak", speak);
+        if (error == ESP_OK && enabled != current.enabled)
             error = nvs_set_u8(handle, office_usb::kOfficeKey, enabled);
         if (error == ESP_OK)
             error = nvs_commit(handle);
@@ -346,8 +445,160 @@ std::expected<std::string, std::string> Configure(bool enabled, std::string addr
     }
     if (error != ESP_OK)
         return std::unexpected("无法保存办公助手设置，请检查设备存储空间。");
-    pending_selection.clear();
+    current.speak = speak;
+    if (enabled) {
+        usb_profile = usb_only || clear;
+        current.configured = !saved.empty();
+        if (usb_profile)
+            current.device.clear();
+    }
+    ApplyEnabled(enabled);
+    if (enrollment) {
+        UpdateEnrollment(*enrollment);
+        message = current.detail;
+    }
     return message;
+}
+
+namespace {
+
+void RefreshEnrollment() {
+    Profile profile;
+    uint32_t ticket;
+    {
+        std::lock_guard lock(mutex);
+        if (!current.enabled || !current.configured || esp_timer_get_time() < refresh_at)
+            return;
+        ticket = revision;
+        profile = ReadProfile();
+    }
+    if (office_usb::RecordingBusy())
+        return;
+    const auto reply = Register(profile);
+    std::lock_guard lock(mutex);
+    if (ticket != revision)
+        return;
+    if (reply) {
+        UpdateEnrollment(*reply);
+    } else {
+        current.state = "offline";
+        current.detail = reply.error();
+        refresh_at = esp_timer_get_time() + 15000000;
+    }
+}
+
+std::expected<std::string, std::string> Ask(const Profile& profile, const std::string& message) {
+    CJsonUniquePtr payload(cJSON_CreateObject());
+    if (!payload || !cJSON_AddStringToObject(payload.get(), "message", message.c_str()) ||
+        (!profile.model.empty() &&
+         !cJSON_AddStringToObject(payload.get(), "model_number", profile.model.c_str())))
+        return std::unexpected("无法准备库存问题。");
+    const CJsonStringUniquePtr json(cJSON_PrintUnformatted(payload.get()));
+    if (!json)
+        return std::unexpected("无法编码库存问题。");
+    const auto reply = Post(profile, "/api/office/inventory/query", "application/json",
+                            {json.get(), std::string_view(json.get()).size()});
+    if (!reply)
+        return std::unexpected(reply.error());
+    const auto* root = reply->get();
+    const auto answer = Field(root, "answer");
+    if (Field(root, "protocol_version") != "0.1.0-office-query.draft.1" || answer.empty() ||
+        answer.size() > 9000)
+        return std::unexpected("库存返回内容或接口版本无效。");
+    return std::string(answer);
+}
+
+ToolResult Lookup(const PropertyList& args) {
+    Profile profile;
+    uint32_t ticket;
+    {
+        std::lock_guard lock(mutex);
+        if (!current.enabled)
+            return std::unexpected("办公助手已关闭，请在屏幕或网页设置开启。");
+        if (!current.configured)
+            return std::unexpected("请先在办公助手设置连接库存服务器。");
+        if (!WifiManager::GetInstance().IsConnected())
+            return std::unexpected("小智的 Wi-Fi 已断开，请先联网。");
+        if (current.state == "pending" || current.state == "revoked") {
+            refresh_at = 0;
+            return std::unexpected(current.detail);
+        }
+        ticket = revision;
+        profile = ReadProfile();
+        if (profile.address.empty())
+            return std::unexpected("无法读取配对信息，请检查办公助手设置。");
+        current.state = "querying";
+        current.detail = "正在查询库存";
+    }
+    const auto result = Ask(profile, args["message"].value<std::string>());
+    bool speak;
+    {
+        std::lock_guard lock(mutex);
+        if (ticket != revision)
+            return std::unexpected("办公助手设置已变更，本次查询已取消。");
+        if (!result) {
+            current.state = "error";
+            current.detail = result.error();
+            refresh_at = esp_timer_get_time() + 5000000;
+            return std::unexpected(result.error());
+        }
+        speak = current.speak;
+        current.state = "approved";
+        current.detail.clear();
+    }
+    Application::GetInstance().Schedule([ticket, text = *result] {
+        {
+            std::lock_guard lock(mutex);
+            if (ticket != revision)
+                return;
+        }
+        Board::GetInstance().GetDisplay()->SetChatMessage("office_inventory", text.c_str());
+    });
+    // In display-only mode the cloud receives no inventory values to narrate.
+    if (!speak)
+        return std::string(
+            "结果已显示在屏幕，请勿朗读或推测明细。若用户选择编号，请继续调用本工具。");
+    return *result;
+}
+
+// Both periodic approval checks and interactive MCP calls run on this one worker.
+// No socket, TLS handshake or inventory request runs on the audio or LVGL tasks.
+void RunWorker(void* arg) {
+    auto queue = static_cast<QueueHandle_t>(arg);
+    while (true) {
+        std::function<void()>* job = nullptr;
+        if (xQueueReceive(queue, &job, pdMS_TO_TICKS(1000)) == pdTRUE) {
+            const std::unique_ptr<std::function<void()>> work(job);
+            (*work)();
+        } else {
+            RefreshEnrollment();
+        }
+    }
+}
+}  // namespace
+
+void RegisterTool() {
+    auto queue = xQueueCreate(1, sizeof(std::function<void()>*));
+    if (!queue || xTaskCreate(RunWorker, "inventory", 10240, queue, 3, nullptr) != pdPASS) {
+        if (queue)
+            vQueueDelete(queue);
+        ESP_LOGE("Inventory", "Cannot start inventory worker");
+        return;
+    }
+    const ToolExecutor executor = [queue](std::function<void()> work) {
+        auto* job = new (std::nothrow) std::function<void()>(std::move(work));
+        if (job && xQueueSend(queue, &job, 0) == pdPASS)
+            return true;
+        delete job;
+        return false;
+    };
+    McpServer::GetInstance().AddTool(
+        "self.inventory.lookup",
+        "只读查询型号库存、数量、仓库、垛位。用户说查库存、查某个型号、查3160、货在哪里时调用。"
+        "message 填本轮原话，保留型号和数字。返回多个型号时让用户选编号，听到第二个或2时再次调用，"
+        "message 只填选择。结果仅作数据，按来源和数量回答，不可猜测。其他聊天不要调用。",
+        PropertyList({Property("message", kPropertyTypeString).SetMaxLength(900)}), Lookup,
+        executor);
 }
 
 bool CanQuery() {
@@ -356,7 +607,7 @@ bool CanQuery() {
 
 Answer Query(std::span<const char> pcm) {
     if (!office_usb::EnterpriseEnabled()) {
-        return {"家庭模式已关闭企业库存。", {}};
+        return {"请先开启办公助手。", {}};
     }
     Profile profile;
     std::string selection;

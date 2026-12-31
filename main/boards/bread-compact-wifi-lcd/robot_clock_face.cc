@@ -98,30 +98,45 @@ struct Canvas {
     void Time(int x, int y, int w, int h, int hour, int minute) const {
         constexpr unsigned digits[] = {0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f};
         const int values[] = {hour / 10, hour % 10, minute / 10, minute % 10};
-        int thick = std::max(5, h / 10);
+        const int radius = std::clamp((h + 8) / 19, 2, 5);
         const int gap = 7, colon = 18, dw = (w - 2 * gap - colon) / 4;
-        const int topY = y + thick / 2, mid = y + h / 2, bottom = y + h - 1 - thick / 2;
+        const int topY = y + radius, mid = y + h / 2, bottom = y + h - 1 - radius;
+
+        // Nested rectangles give each LCD segment two crisp 45-degree points.
+        // Leave a small diagonal gap where segments meet, even on RGB565.
+        lv_draw_fill_dsc_t fill;
+        lv_draw_fill_dsc_init(&fill);
+        fill.color = ink;
+        auto segment = [&](int x1, int y1, int x2, int y2) {
+            const bool vertical = x1 == x2;
+            for (int r = 0; r <= radius; ++r) {
+                const int dx = vertical ? -r : r + 2;
+                const int dy = vertical ? r + 2 : -r;
+                const lv_area_t bar{left + x1 + dx, top + y1 + dy, left + x2 - dx, top + y2 - dy};
+                lv_draw_fill(layer, &fill, &bar);
+            }
+        };
         for (int i = 0; i < 4; ++i) {
             const auto mask = hour < 0 ? 0x40 : digits[values[i]];
-            const int a = x + i * (dw + gap) + (i >= 2 ? colon - gap : 0) + thick / 2,
-                      b = a + dw - thick;
+            const int a = x + i * (dw + gap) + (i >= 2 ? colon - gap : 0) + radius;
+            const int b = a + dw - 2 * radius - 1;
             if (mask & 1)
-                Line(a + 1, topY, b - 1, topY, thick, ink);
+                segment(a, topY, b, topY);
             if (mask & 2)
-                Line(b, topY + 2, b, mid - 2, thick, ink);
+                segment(b, topY, b, mid);
             if (mask & 4)
-                Line(b, mid + 2, b, bottom - 2, thick, ink);
+                segment(b, mid, b, bottom);
             if (mask & 8)
-                Line(a + 1, bottom, b - 1, bottom, thick, ink);
+                segment(a, bottom, b, bottom);
             if (mask & 16)
-                Line(a, mid + 2, a, bottom - 2, thick, ink);
+                segment(a, mid, a, bottom);
             if (mask & 32)
-                Line(a, topY + 2, a, mid - 2, thick, ink);
+                segment(a, topY, a, mid);
             if (mask & 64)
-                Line(a + 1, mid, b - 1, mid, thick, ink);
+                segment(a, mid, b, mid);
         }
-        Circle(x + w / 2, y + h / 3, thick / 2, ink);
-        Circle(x + w / 2, y + 2 * h / 3, thick / 2, ink);
+        Circle(x + w / 2, y + h / 3, radius, ink);
+        Circle(x + w / 2, y + 2 * h / 3, radius, ink);
     }
 };
 }  // namespace
@@ -144,9 +159,9 @@ void RobotPanel::DrawClock(lv_layer_t* layer) {
     const int reserve = wide ? std::max(94, w / 3) : 0;
     const int xWeather = w - reserve / 2;
     int digitWidth = w - reserve - 24;
-    int digitHeight = std::min(split - (wide ? 15 : 64), digitWidth * 2 / 5);
-    c.Time(12, (split - (wide ? 0 : 55) - digitHeight) / 2, digitWidth, digitHeight, clock_.hour,
-           clock_.minute);
+    const int available = split - (wide ? 0 : 55);
+    const int digitHeight = std::min(available - 9, digitWidth * 2 / 5);
+    c.Time(12, (available - digitHeight) / 2, digitWidth, digitHeight, clock_.hour, clock_.minute);
     char text[24];
     if (clock_.now.code >= 0)
         std::snprintf(text, sizeof(text), "%d°C", clock_.now.temp);

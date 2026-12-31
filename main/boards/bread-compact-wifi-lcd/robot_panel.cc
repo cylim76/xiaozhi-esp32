@@ -1,4 +1,5 @@
 #include "robot_panel.h"
+#include "robot_mirror.h"
 
 #include <material_symbols.h>
 #include <src/misc/lv_text_private.h>
@@ -111,7 +112,24 @@ lv_obj_t* RobotPanel::Button(lv_obj_t* parent, const char* symbol, A action) {
     return key;
 }
 
-void RobotPanel::Create(lv_obj_t* screen, const lv_font_t* icons, Handler handler) {
+void RobotPanel::ShowCode(const char* code, uint32_t duration_ms) {
+    if (!code_)
+        return;
+    code_start_ = lv_tick_get();
+    code_duration_ = duration_ms;
+    const bool show = code && *code && duration_ms;
+    if (show)
+        lv_label_set_text_fmt(lv_obj_get_child(code_, 0),
+                              chinese_labels_ ? "验证码  %s" : "Code  %s", code);
+    else
+        lv_label_set_text(lv_obj_get_child(code_, 0), "");
+    Visible(code_, show);
+    if (show)
+        lv_obj_move_foreground(code_);
+}
+
+void RobotPanel::Create(lv_obj_t* screen, const lv_font_t* icons, Handler handler,
+                        bool office_supported) {
     icons_ = icons;
     handler_ = handler;
     face_ = Box(screen);
@@ -187,6 +205,8 @@ void RobotPanel::Create(lv_obj_t* screen, const lv_font_t* icons, Handler handle
     symbols_[1] = Label(drawer_, MATERIAL_SYMBOLS_BRIGHTNESS_6, icons_);
     for (auto& value : readout_)
         value = Label(drawer_, "");
+    if (office_supported)
+        Label(Button(drawer_, nullptr, A::Office), "");
     network_ = Button(screen, nullptr, A::Count);
     lv_obj_set_size(network_, lv_pct(100), lv_pct(100));
     Fill(network_, 0xffffff);
@@ -208,7 +228,13 @@ void RobotPanel::Create(lv_obj_t* screen, const lv_font_t* icons, Handler handle
     Visible(wake, false);
     Visible(network_, false);
     Visible(shade_, false);
-    timer_ = lv_timer_create(Animate, 150, this);
+    code_ = Box(screen);
+    Fill(code_, 0x0b1626);
+    lv_obj_set_style_text_color(code_, lv_color_hex(0x91f6a6), 0);
+    lv_obj_add_flag(code_, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_long_mode(Label(code_, ""), LV_LABEL_LONG_CLIP);
+    Visible(code_, false);
+    timer_ = lv_timer_create(Animate, 100, this);
 }
 
 void RobotPanel::Layout(int width, int height) {
@@ -227,6 +253,7 @@ void RobotPanel::Layout(int width, int height) {
     drawer_width_ = std::min(width, 248);
     int w = drawer_width_;
     Place(gear_, width - 44, 0, 44, kHeader);
+    Place(code_, 0, 0, width, kHeader);
     Place(alert_, 0, kHeader, width, height - kHeader);
     lv_obj_set_width(alert_text_, width - 20);
     lv_obj_align(alert_text_, LV_ALIGN_CENTER, 0, -29);
@@ -240,7 +267,10 @@ void RobotPanel::Layout(int width, int height) {
     Place(Get(A::Sleep), w - 88, 0, 44, 44);
     Place(close_, w - 44, 0, 44, 44);
     const int key = (w - 2 * kPadding - 3 * kGap) / 4;
-    const int row = (height - 48 - 2 * kGap - kPadding) / 3;
+    const int rows = Get(A::Office) ? 4 : 3;
+    const int row = (height - 48 - (rows - 1) * kGap - kPadding) / rows;
+    if (auto* office = Get(A::Office))
+        Place(office, kPadding, 48 + 3 * (row + kGap), w - 2 * kPadding, row);
     int x = kPadding;
     for (auto a : {A::Stop, A::Microphone, A::Speaker, A::Night}) {
         Place(Get(a), x, 48, key, row);
@@ -276,6 +306,12 @@ void RobotPanel::Theme() {
     Fill(Get(A::Microphone), state_.muted_mic ? selected : key);
     Fill(Get(A::Speaker), state_.volume == 0 ? selected : key);
     Fill(Get(A::Night), dark ? selected : key);
+    if (auto* office = Get(A::Office)) {
+        Fill(office, state_.office ? selected : key);
+        lv_label_set_text(lv_obj_get_child(office, 0),
+                          chinese_labels_ ? (state_.office ? "办公助手   开" : "办公助手   关")
+                                          : (state_.office ? "Office   ON" : "Office   OFF"));
+    }
     Fill(moon_, dark ? 0x63f08f : 0x34626a);
     Fill(moon_cut_, dark ? selected : key);
     Fill(meter_, dark ? 0x63f08f : 0x116067);
@@ -319,8 +355,8 @@ void RobotPanel::Sync(const PanelState& state) {
         CloseDrawer();
     Visible(network_, state.network);
     Visible(Get(A::Wake), state.asleep);
-    const bool repaint =
-        state.night != old.night || state.muted_mic != old.muted_mic || state.volume != old.volume;
+    const bool repaint = state.office != old.office || state.night != old.night ||
+                         state.muted_mic != old.muted_mic || state.volume != old.volume;
     if (state.volume != old.volume || !lv_label_get_text(readout_[0])[0]) {
         const char* icon = state.volume ? MATERIAL_SYMBOLS_VOLUME_UP : MATERIAL_SYMBOLS_VOLUME_OFF;
         lv_label_set_text(lv_obj_get_child(Get(A::Speaker), 0), icon);
@@ -416,6 +452,10 @@ void RobotPanel::Event(lv_event_t* e) {
             if (obj != p.buttons_[i])
                 continue;
             auto action = static_cast<A>(i);
+            // A remote tap must not bypass the web form's physical screen code.
+            if (action == A::Office &&
+                (!lv_indev_active() || RobotMirror::IsVirtualPointer(lv_indev_active())))
+                return;
             if (action == A::Stop)
                 p.ToggleDrawer(false);
             p.handler_(action);
@@ -426,6 +466,8 @@ void RobotPanel::Event(lv_event_t* e) {
 
 void RobotPanel::Animate(lv_timer_t* t) {
     auto& p = *static_cast<RobotPanel*>(lv_timer_get_user_data(t));
+    if (p.code_visible() && lv_tick_elaps(p.code_start_) >= p.code_duration_)
+        p.ShowCode(nullptr, 0);
     if (p.drawer_open_ && lv_tick_elaps(p.active_time_) >= 10000)
         p.ToggleDrawer(false);
     if (p.drawer_open_ || p.state_.asleep || p.state_.network || (p.state_.idle && p.text_.empty()))
@@ -567,16 +609,32 @@ bool RobotPanel::SwipeForecast(lv_point_t start, lv_point_t end) {
 }
 
 void RobotPanel::Standby(const std::string& hint, const ClockFace& clock) {
+    const bool ticker_changed = hint_text_ != hint || clock_.date != clock.date;
     if (clock_ != clock) {
         clock_ = clock;
         if (state_.idle && text_.empty())
             lv_obj_invalidate(face_);
     }
-    if (hint_text_ != hint) {
+    if (ticker_changed) {
         hint_text_ = hint;
-        if (state_.idle && text_.empty())
-            ShowPage();
+        if (showing_clock())
+            UpdateTicker();
     }
+}
+
+void RobotPanel::UpdateTicker() {
+    // Keep the time at full size. Don't reset a scrolled forecast on midnight rollover.
+    std::string line = hint_text_;
+    if (!clock_.date.empty()) {
+        if (!line.empty())
+            line += "   |   ";
+        line += clock_.date;
+    }
+    Visible(subtitle_, !line.empty());
+    Visible(hint_, !line.empty());
+    lv_obj_set_width(hint_, width_ - 2 * kPadding);
+    lv_label_set_text(hint_, line.c_str());
+    lv_obj_align(hint_, LV_ALIGN_CENTER, 0, 0);
 }
 
 void RobotPanel::ShowPage() {
@@ -585,7 +643,8 @@ void RobotPanel::ShowPage() {
         Visible(label, false);
     Visible(forecast_, standby);
     Visible(meter_, !standby && pages() > 1);
-    Visible(hint_, standby && !hint_text_.empty());
+    if (!standby)
+        Visible(hint_, false);
     Visible(alert_, state_.idle && state_.reminder_id && text_.empty() && !state_.asleep &&
                         !state_.network);
     lv_obj_invalidate(face_);
@@ -604,11 +663,8 @@ void RobotPanel::ShowPage() {
                             i <= ClockFace::kHours - ForecastColumns());
         }
         lv_obj_scroll_to_x(forecast_, 0, LV_ANIM_OFF);
-        Visible(subtitle_, !hint_text_.empty());
         Place(subtitle_, 0, height_ - h, width_, h);
-        lv_obj_set_width(hint_, width_ - 2 * kPadding);
-        lv_label_set_text(hint_, hint_text_.c_str());
-        lv_obj_align(hint_, LV_ALIGN_CENTER, 0, 0);
+        UpdateTicker();
         return;
     }
     const int row_height = lv_font_get_line_height(font_) + 4;

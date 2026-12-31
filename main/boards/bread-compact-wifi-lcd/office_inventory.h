@@ -8,10 +8,20 @@
 
 namespace office_inventory {
 
+struct Status {
+    bool enabled = false;
+    bool configured = false;
+    bool speak = true;
+    std::string state, device, detail;
+};
+void RegisterTool();
+void Restore();
+Status ReadStatus();
+const char* Toggle();
 bool HasAddress();
 std::expected<std::string, std::string> Configure(bool enabled, std::string address,
                                                   std::string model, std::string pin, bool clear,
-                                                  bool usb_only);
+                                                  bool usb_only, bool speak);
 bool CanQuery();
 struct Answer {
     std::string text;

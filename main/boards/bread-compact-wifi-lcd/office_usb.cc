@@ -36,7 +36,7 @@ constexpr uint64_t kSessionMask = 0xffffffff00000000ULL;
 std::atomic<bool> running{false};
 std::atomic<bool> recording_busy{false};
 std::atomic<bool> uploading{false};
-std::atomic<bool> switching{false};
+std::atomic<bool> enabled{false};
 std::atomic<bool> configuring{false};
 bool usb_available = false;
 constexpr uint32_t kMaxChunks = 600;
@@ -50,7 +50,7 @@ std::atomic<uint32_t> capture_generation{0};
 std::atomic<bool> overflow{false};
 std::atomic<bool> toggle_requested{false};
 
-bool LoadOfficeMode() {
+bool LoadEnabled() {
     nvs_handle_t handle;
     auto error = nvs_open(kSettings, NVS_READONLY, &handle);
     uint8_t office = 0;
@@ -166,7 +166,10 @@ void Run(void*) {
             vTaskDelay(ticks);
         }
         const auto now = esp_timer_get_time();
-        if (switching) {
+        if (!EnterpriseEnabled()) {
+            session = 0;
+            last_hello = 0;
+            reader = FrameReader{};
             if (active_id != 0) {
                 Send("cancel", active_id);
             }
@@ -242,7 +245,7 @@ void Run(void*) {
                     uploading = true;
                     Notify("正在通过 Wi-Fi 查询库存");
                     const auto generation = audio.PlaybackGeneration();
-                    if (!switching) {
+                    if (EnterpriseEnabled()) {
                         const auto result = office_inventory::Query({wifi_audio.get(), chunks * kChunkBytes});
                         wifi_audio.reset();
                         app.Schedule([text = result.text, failed = result.failed] {
@@ -250,7 +253,9 @@ void Run(void*) {
                             display->ShowNotification(failed ? "办公查询失败" : "Wi-Fi 库存查询已返回");
                             display->SetChatMessage("office_inventory", text.c_str());
                         });
-                        office_inventory::PlayAnswer(result.speech_id, generation, result.speech_parts);
+                        if (office_inventory::ReadStatus().speak)
+                            office_inventory::PlayAnswer(result.speech_id, generation,
+                                                         result.speech_parts);
                     }
                     finish();
                 } else {
@@ -297,14 +302,9 @@ void Run(void*) {
 
 }  // namespace
 
-bool IsOfficeMode() {
-    static const bool enabled = LoadOfficeMode();
-    return enabled;
-}
+void SetEnabled(bool value) { enabled = value; }
 
-bool EnterpriseEnabled() {
-    return IsOfficeMode() && !switching;
-}
+bool EnterpriseEnabled() { return enabled.load(); }
 
 bool RecordingBusy() {
     return recording_busy;
@@ -314,7 +314,7 @@ bool BeginSettings() {
     if (configuring.exchange(true))
         return false;
     auto& app = Application::GetInstance();
-    if (switching || recording_busy || app.IsCriticalActionActive() ||
+    if (recording_busy || app.IsCriticalActionActive() ||
         app.GetDeviceState() != kDeviceStateIdle) {
         configuring = false;
         return false;
@@ -322,21 +322,13 @@ bool BeginSettings() {
     return true;
 }
 
-void EndSettings(bool restart) {
-    if (!restart) {
-        configuring = false;
-        return;
-    }
-    // Mode is latched at boot. Reply to the phone before stopping the network.
-    switching = true;
-    Application::GetInstance().Schedule([] {
-        Board::GetInstance().GetDisplay()->ShowNotification(
-            IsOfficeMode() ? "切换到家庭模式，正在重启" : "切换到办公模式，正在重启");
-        Application::GetInstance().Reboot();
-    });
-}
+void EndSettings() { configuring = false; }
 
 void Start() {
+    if (running.load())
+        return;
+    SetEnabled(LoadEnabled());
+    office_inventory::Restore();
     // The selected build routes logging to UART0 and reserves native USB for these frames.
     usb_serial_jtag_driver_config_t config = {.tx_buffer_size = 4096, .rx_buffer_size = 512};
     usb_available = usb_serial_jtag_driver_install(&config) == ESP_OK;

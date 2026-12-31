@@ -13,6 +13,9 @@ public:
     enum class View { Main, Drawer, Network, Sleep, Reminder, Private };
     using ReadView = View (*)(void*);
     enum class Result { Frame, Pending, Unchanged, Blocked, Stale, Busy, Unsupported };
+    static bool IsVirtualPointer(lv_indev_t* input) {
+        return input && lv_indev_get_read_cb(input) == Read;
+    }
     static constexpr size_t kPixels = 240 * 320;
 
     // Little endian on the S3. Format 0 = RGB565, 1 = (count, RGB565), 2 = asleep.

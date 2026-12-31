@@ -2,10 +2,11 @@
 #include "button.h"
 #include "codecs/no_audio_codec.h"
 #include "config.h"
+#include "home_inventory.h"
 #include "led/single_led.h"
 #include "light_gateway_controller.h"
-#include "home_inventory.h"
 #include "mcp_server.h"
+#include "office_inventory.h"
 #include "office_usb.h"
 #include "robot_clock_service.h"
 #include "robot_lcd_display.h"
@@ -284,7 +285,8 @@ private:
         });
         boot_button_.OnClick([this]() {
 #if CONFIG_ROBOT_OFFICE_USB
-            if (office_usb::IsOfficeMode()) {
+            // BOOT keeps normal chat except for an explicitly USB-only pairing.
+            if (office_usb::EnterpriseEnabled() && !office_inventory::HasAddress()) {
                 Application::GetInstance().Schedule(office_usb::ToggleRecording);
                 return;
             }
@@ -327,7 +329,9 @@ private:
                 return true;
             });
         LightGatewayController::GetInstance().RegisterTools();
-#if !CONFIG_ROBOT_OFFICE_USB
+#if CONFIG_ROBOT_OFFICE_USB
+        office_inventory::RegisterTool();
+#else
         home_inventory::RegisterTool();
 #endif
     }
@@ -347,9 +351,7 @@ public:
 
 #if CONFIG_ROBOT_OFFICE_USB
     void StartNetwork() override {
-        if (office_usb::IsOfficeMode()) {
-            office_usb::Start();
-        }
+        office_usb::Start();
         WifiBoard::StartNetwork();
     }
 #endif

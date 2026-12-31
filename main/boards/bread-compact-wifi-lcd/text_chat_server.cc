@@ -314,8 +314,12 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
   </div>
   <div id="inventoryPanel" class="gateway-grid" role="tabpanel" aria-labelledby="inventoryTab" hidden>
     <label id="officeModeRow" class="office-line" hidden>
-      <span><strong>办公模式</strong><span id="officeState"></span></span>
-      <input id="officeMode" class="office-switch" type="checkbox" role="switch" aria-label="办公模式" disabled>
+      <span><strong>启用办公助手</strong><span id="officeState"></span></span>
+      <input id="officeMode" class="office-switch" type="checkbox" role="switch" aria-label="启用办公助手" disabled>
+    </label>
+    <div id="officeSummary" class="gateway-result" role="status" hidden></div>
+    <label id="officeSpeakRow" class="office-line" hidden><span>查询结果语音播报</span>
+      <input type="checkbox" role="switch" id="officeSpeak" class="office-switch" checked>
     </label>
     <div id="inventoryConnection" class="gateway-grid" hidden>
       <label>EnterpriseAI Server API 地址<input id="inventoryAddress" type="url" maxlength="164" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" disabled></label>
@@ -323,14 +327,14 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
         <summary>高级设置</summary>
         <div class="gateway-grid">
           <label>当前型号（可选）<input id="inventoryModel" maxlength="64" placeholder="留空沿用已保存的型号" autocapitalize="off" spellcheck="false"></label>
-          <label>私有服务器证书指纹（可选）<input id="inventoryPin" maxlength="95" autocapitalize="off" spellcheck="false" placeholder="SHA-256 指纹，留空沿用"></label>
+          <label>私有证书 SHA-256（仅在需要时填写）<input id="inventoryPin" maxlength="95" autocapitalize="off" spellcheck="false" placeholder="SHA-256 指纹，留空沿用"></label>
           <label class="check" id="officeUsbRow"><input id="officeUsb" type="checkbox">仅使用 USB Bridge</label>
           <label class="check" id="inventoryClearRow"><input id="inventoryClear" type="checkbox">清除已保存的连接设置，仅用 USB</label>
         </div>
       </details>
     </div>
     <div id="officeAuth" class="gateway-actions" hidden>
-      <label>小智屏幕验证码<input id="inventoryCode" type="password" maxlength="8" autocapitalize="off" autocomplete="one-time-code" placeholder="8 位验证码"></label>
+      <label>小智屏幕验证码<input id="inventoryCode" type="password" inputmode="numeric" maxlength="4" autocomplete="one-time-code" placeholder="4 位数字"></label>
       <button id="officeCode" class="secondary" type="button">获取验证码</button>
     </div>
     <div id="inventoryResult" class="gateway-result" role="status" aria-live="polite">正在读取设置…</div>
@@ -348,7 +352,7 @@ constexpr char kIndexHtml[] = R"html(<!doctype html>
     <canvas id="mirrorCanvas" width="240" height="320" aria-label="机器人实时屏幕，轻点操作，左右滑动天气预报"></canvas>
     <div id="mirrorMask">正在连接机器人…</div><i id="mirrorTap"></i>
   </div>
-  <div class="mirror-foot"><span id="mirrorStatus" role="status">连接中</span><span id="mirrorTip">滑动天气 · 双击时钟对话</span></div>
+  <div class="mirror-foot"><span id="mirrorStatus" role="status">连接中</span><span id="mirrorTip">滑动天气 · 双击时钟对话 · 办公开关请用设置页</span></div>
 </dialog>
 <script src="/wake-pinyin.js"></script>
 <script>
@@ -584,7 +588,34 @@ const inventoryClear = document.querySelector('#inventoryClear');
 const officeMode = document.querySelector('#officeMode');
 const officeUsb = document.querySelector('#officeUsb');
 const officeCode = document.querySelector('#officeCode');
-let inventoryState = null, inventoryBusy = false;
+const officeSpeak = document.querySelector('#officeSpeak');
+const officeSummary = document.querySelector('#officeSummary');
+let inventoryState = null, inventoryBusy = false, officeEdited = false, officeEpoch = 0;
+function officeStatus(state) {
+    const names = {off:'已关闭',connecting:'正在连接',approved:'已连接 · 已批准',
+        pending:'已连接 · 等待批准',revoked:'授权已撤销',offline:'连接异常',error:'查询失败',
+        querying:'正在查询库存',usb:'仅 USB Bridge'};
+    const parts = [names[state.state] || (state.enabled ? '已开启' : '已关闭')];
+    if (state.device) parts.push('编号 ' + state.device);
+    if (state.detail && ['offline','error'].includes(state.state)) parts.push(state.detail);
+    officeSummary.textContent = parts.join(' · ');
+    officeSummary.hidden = !state.office;
+}
+document.querySelector('#inventoryPanel').addEventListener('input',()=>{ officeEdited=true; });
+setInterval(async () => {
+    if (document.hidden || gateway.hidden || document.querySelector('#inventoryPanel').hidden ||
+        !inventoryState?.office || inventoryBusy) return;
+    const epoch=officeEpoch;
+    try {
+        const next=await officeApi(null,2500);
+        if (inventoryBusy || epoch!==officeEpoch) return;
+        officeStatus(next);
+        if (!officeEdited && (next.enabled!==inventoryState.enabled || next.state!==inventoryState.state ||
+                              next.speak!==inventoryState.speak)) showInventorySettings(next);
+    } catch {
+        if (epoch===officeEpoch && !inventoryBusy) officeSummary.textContent='无法读取状态，请检查小智连接。';
+    }
+},3000);
 function inventoryNotice(text, error=false) {
     inventoryResult.toggleAttribute('data-error', error);
     inventoryResult.textContent = text;
@@ -597,9 +628,11 @@ function drawOffice() {
     const usb = office && (officeUsb.checked || inventoryClear.checked);
     const busy = inventoryBusy || !inventoryState;
     document.querySelector('#officeModeRow').hidden = !office;
+    document.querySelector('#officeSpeakRow').hidden = !office || !on;
+    officeSpeak.disabled = busy;
     document.querySelector('#officeState').textContent = state.enabled !== on
-        ? (on ? '保存后重启并进入办公模式' : '保存后重启并回到家庭模式')
-        : (state.enabled ? '当前为办公模式' : '当前为家庭模式');
+        ? (on ? '保存后立即开启' : '保存后立即关闭')
+        : (state.enabled ? '当前已开启' : '当前已关闭');
     document.querySelector('#inventoryConnection').hidden = !inventoryState || (office && !on);
     officeInventoryFields.hidden = !office || !on;
     document.querySelector('#officeUsbRow').hidden = !!state.configured;
@@ -607,7 +640,7 @@ function drawOffice() {
     document.querySelector('#officeAuth').hidden = !office || !editing;
     inventorySave.hidden = !editing;
     inventorySave.textContent = !office ? '连接' : !on ? '保存并关闭' : usb ? '保存设置' : '保存并连接';
-    inventoryAddress.placeholder = !office ? '服务器地址' : state.configured ? '已保存地址，留空沿用' : 'https://服务器地址/api';
+    inventoryAddress.placeholder = !office ? '服务器地址' : state.configured ? '已保存地址，留空沿用' : 'https://服务器地址:端口/api';
     officeMode.disabled = officeCode.disabled = inventoryCode.disabled = busy;
     officeUsb.disabled = inventoryClear.disabled = busy || !on;
     inventoryAddress.disabled = inventoryModel.disabled = inventoryPin.disabled = busy || usb;
@@ -615,15 +648,19 @@ function drawOffice() {
 }
 function showInventorySettings(state) {
     inventoryState = state;
+    officeEdited = false;
+    officeEpoch++;
+    officeSpeak.checked = state.speak !== false;
+    officeStatus(state);
     officeMode.checked = !!state.enabled;
     inventoryAddress.value = state.address || '';
     inventoryModel.value = inventoryCode.value = inventoryPin.value = '';
     inventoryClear.checked = officeUsb.checked = false;
     officeInventoryFields.open = false;
     drawOffice();
-    inventoryNotice(state.message || (!state.office ? '请填写服务器地址。'
+    inventoryNotice(state.message || state.detail || (!state.office ? '请填写服务器地址。'
         : !state.enabled ? '开启后可通过公司网络查询库存。'
-        : state.configured ? '已保存服务器地址。短按 BOOT 开始办公查询。' : '当前使用 USB Bridge，可添加 Wi-Fi 服务器。'));
+        : state.configured ? '已保存服务器地址，可直接说出库存问题。' : '当前使用 USB Bridge，可添加 Wi-Fi 服务器。'));
 }
 async function officeApi(payload, timeout=20000) {
     const abort = new AbortController();
@@ -653,8 +690,9 @@ async function loadInventoryAddress() {
 officeMode.onchange = () => {
     inventoryClear.checked = officeUsb.checked = false;
     drawOffice();
-    inventoryNotice(officeMode.checked ? '输入 HTTPS 地址，获取屏幕验证码后保存。首次登记需管理员批准。'
-        : inventoryState.enabled ? '关闭后保留连接设置，回到家庭模式。' : '当前为家庭模式。');
+    officeEdited=true;
+    inventoryNotice(officeMode.checked ? '填写地址，获取屏幕验证码后保存。首次登记需管理员批准。'
+        : inventoryState.enabled ? '关闭后保留原连接设置和授权。' : '当前已关闭。');
 };
 // A switch can be tapped, dragged horizontally or operated with the space key.
 let officeDrag = null;
@@ -681,6 +719,12 @@ inventoryClear.onchange = officeUsb.onchange = () => {
     inventoryNotice(inventoryClear.checked ? '保存后将清除本机办公连接设置。' :
         officeUsb.checked ? '使用电脑上的 USB Bridge，地址可留空。' : '请填写 EnterpriseAI Server API 地址。');
 };
+inventoryAddress.addEventListener('input', () => {
+    if (inventoryAddress.value.trim().startsWith('http://'))
+        inventoryNotice('HTTP 为明文，仅用于隔离内网中的模拟库存服务。');
+    else if (inventoryResult.textContent.startsWith('HTTP 为明文'))
+        inventoryNotice('请核对地址，获取屏幕验证码后保存。');
+});
 for (const input of [inventoryAddress,inventoryPin,inventoryModel,inventoryCode]) {
     input.addEventListener('input', () => {
         if (inventoryResult.hasAttribute('data-error'))
@@ -691,30 +735,15 @@ officeCode.onclick = async () => {
     if (inventoryBusy) return;
     inventoryBusy = true;
     inventoryCode.value = '';
+    officeEdited=true;
+    officeEpoch++;
     drawOffice();
     try {
         await officeApi({action:'code'},5000);
-        inventoryNotice('请查看小智实体屏幕上的 Office code，60 秒内输入。');
+        inventoryNotice('请在 60 秒内输入小智实体屏幕顶部的 4 位数字。');
     } catch (error) { inventoryNotice(error.message,true); }
     finally { inventoryBusy = false; drawOffice(); inventoryCode.focus(); }
 };
-async function waitForOfficeRestart(saved) {
-    const note = saved.message || '';
-    inventoryNotice(note+' 小智正在重启…');
-    for (let n = 0; n < 12; ++n) {
-        await new Promise(resolve => setTimeout(resolve, n ? 1600 : 2500));
-        try {
-            const state = await officeApi(null,2000);
-            if (!state.restart && state.enabled === saved.enabled) {
-                showInventorySettings(state);
-                inventoryNotice(note+' 已切换至'+(state.enabled ? '办公' : '家庭')+'模式。');
-                return;
-            }
-        } catch {}
-    }
-    inventoryState = null;
-    inventoryNotice(note+' 暂未确认重启结果，请重新打开设置核对。',true);
-}
 inventorySave.onclick = async () => {
     if (inventoryBusy || !inventoryState) return;
     const payload = {address:inventoryAddress.value.trim()};
@@ -723,23 +752,24 @@ inventorySave.onclick = async () => {
         const usb = officeUsb.checked || inventoryClear.checked;
         if (enabled && !usb && !payload.address && !inventoryState.configured)
             return inventoryNotice('请输入 EnterpriseAI Server API 地址。',true);
-        if (enabled && !usb && payload.address && !payload.address.startsWith('https://'))
-            return inventoryNotice('请使用 HTTPS 地址。',true);
-        const code = inventoryCode.value.trim().toLowerCase();
-        if (!/^[0-9a-f]{8}$/.test(code))
-            return inventoryNotice('请先获取并输入屏幕上的 8 位验证码。',true);
-        Object.assign(payload,{enabled,code,address:enabled && !usb ? payload.address : ''});
+        if (enabled && !usb && payload.address && !payload.address.startsWith('https://') &&
+            !/^http:\/\/(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(payload.address))
+            return inventoryNotice('请填写 HTTPS 地址或内网模拟服务的 HTTP 私有 IPv4 地址。',true);
+        const code = inventoryCode.value.trim();
+        if (!/^[0-9]{4}$/.test(code))
+            return inventoryNotice('请输入屏幕上的 4 位数字。',true);
+        Object.assign(payload,{enabled,code,speak:officeSpeak.checked,address:enabled && !usb ? payload.address : ''});
         if (enabled && !usb) Object.assign(payload,{model_number:inventoryModel.value.trim(),
             cert_sha256:inventoryPin.value.trim()});
         if (enabled && usb) Object.assign(payload,{clear:inventoryClear.checked,usb_only:officeUsb.checked});
     }
     inventoryBusy = true;
     drawOffice();
+    officeEpoch++;
     inventoryNotice(payload.enabled === false || payload.usb_only || payload.clear ? '正在保存…' : '正在连接 EnterpriseAI Server…');
     try {
         const state = await officeApi(payload);
-        if (state.restart) await waitForOfficeRestart(state);
-        else showInventorySettings(state);
+        showInventorySettings(state);
     } catch (error) {
         inventoryNotice(error.message,true);
     } finally {
@@ -1133,7 +1163,7 @@ connect();
         size.textContent=w+' × '+h;
         status.textContent=format===2?'已息屏':'实时画面';
         mask.textContent=format===2?'轻点屏幕唤醒机器人':'';
-        tip.textContent=format===2?'首次点击仅唤醒':'滑动天气 · 双击时钟对话';
+        tip.textContent=format===2?'首次点击仅唤醒':'滑动天气 · 双击时钟对话 · 办公开关请用设置页';
     }
     async function update(id){
         if(id!==run||!dialog.open||document.hidden||request)return;
@@ -1950,7 +1980,7 @@ esp_err_t TextChatServer::GatewayStatusHandler(httpd_req_t* req) {
     return send_result;
 }
 
-static esp_err_t InventoryConfigHandler(httpd_req_t* req) {
+esp_err_t TextChatServer::InventoryConfigHandler(httpd_req_t* req) {
     char host[80]{};
     const auto ip = WifiManager::GetInstance().GetIpAddress();
     if (!SameOriginRequest(req) || ip.empty() ||
@@ -1965,14 +1995,13 @@ static esp_err_t InventoryConfigHandler(httpd_req_t* req) {
     }
 #if CONFIG_ROBOT_OFFICE_USB
     static office_settings::ScreenCode challenge;
-    bool enabled = office_usb::IsOfficeMode();
-    // Release the recording reservation or schedule the reboot only after the HTTP reply.
+    auto* lcd = GetInstance().display_;
+    // Keep configuration exclusive until the HTTP response has been sent.
     struct SaveGuard {
         bool acquired = false;
-        bool restart = false;
         ~SaveGuard() {
             if (acquired)
-                office_usb::EndSettings(restart);
+                office_usb::EndSettings();
         }
     } save;
 #endif
@@ -2000,11 +2029,18 @@ static esp_err_t InventoryConfigHandler(httpd_req_t* req) {
             if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle ||
                 office_usb::RecordingBusy() || Application::GetInstance().IsCriticalActionActive())
                 return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请在小智待命时获取验证码。");
-            const auto digits = challenge.Issue(esp_random(), esp_timer_get_time());
+            const auto issued = esp_timer_get_time();
+            if (challenge.Blocked(issued))
+                return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN,
+                                           "输错次数过多，请等待 60 秒。");
+            const auto digits = challenge.Issue(esp_random(), issued);
             if (digits.empty())
                 return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "验证码已显示，请稍后再试。");
-            Application::GetInstance().Schedule([digits] {
-                Board::GetInstance().GetDisplay()->ShowNotification("Office code: " + digits, 30000);
+            if (!lcd || !lcd->ShowOfficeCode(digits, issued + 60000000))
+                return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请检查小智实体屏幕。");
+            Application::GetInstance().Schedule([lcd] {
+                if (lcd->controls().asleep)
+                    lcd->ApplyControl(PanelAction::Wake, -1);
             });
             httpd_resp_set_type(req, "application/json");
             httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -2027,27 +2063,32 @@ static esp_err_t InventoryConfigHandler(httpd_req_t* req) {
         const auto* requested = cJSON_GetObjectItemCaseSensitive(input.get(), "enabled");
         const auto* clear = cJSON_GetObjectItemCaseSensitive(input.get(), "clear");
         const auto* usb = cJSON_GetObjectItemCaseSensitive(input.get(), "usb_only");
-        if ((requested && !cJSON_IsBool(requested)) || (clear && !cJSON_IsBool(clear)) ||
-            (usb && !cJSON_IsBool(usb)) || (!requested && !enabled))
-            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请确认办公助手开关。");
+        const auto* speak = cJSON_GetObjectItemCaseSensitive(input.get(), "speak");
+        if (!cJSON_IsBool(requested) || (clear && !cJSON_IsBool(clear)) ||
+            (usb && !cJSON_IsBool(usb)) || (speak && !cJSON_IsBool(speak)))
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                                       "请刷新网页后重新设置办公助手。");
         const auto* code = cJSON_GetObjectItemCaseSensitive(input.get(), "code");
-        // Old pages can update an existing office profile with the physical BOOT code.
-        // A web-issued challenge is specific to this page and cannot change the gateway.
-        if (!cJSON_IsString(code) || std::strlen(code->valuestring) != 8 ||
-            !(requested ? challenge.Accept(code->valuestring, esp_timer_get_time())
-                        : LightGatewayController::GetInstance().AuthorizeConfigUpdate(code->valuestring)))
+        const auto now = esp_timer_get_time();
+        if (!cJSON_IsString(code) || !challenge.Accept(code->valuestring, now)) {
+            if (challenge.Blocked(now)) {
+                if (lcd)
+                    lcd->ShowOfficeCode("", 0);
+                return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN,
+                                           "输错次数过多，请等待 60 秒。");
+            }
             return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "验证码无效或已过期，请重新获取。");
+        }
+        if (!lcd || !lcd->ShowOfficeCode("", 0))
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "屏幕繁忙，请稍后重试。");
         save.acquired = office_usb::BeginSettings();
         if (!save.acquired)
             return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "机器人正忙，请在待命时重试。");
-        const bool desired = requested ? cJSON_IsTrue(requested) : enabled;
         const auto result = office_inventory::Configure(
-            desired, TrimText(address->valuestring), model ? TrimText(model->valuestring) : "",
-            pin ? TrimText(pin->valuestring) : "", cJSON_IsTrue(clear), cJSON_IsTrue(usb));
-        if (result) {
-            save.restart = enabled != desired;
-            enabled = desired;
-        }
+            cJSON_IsTrue(requested), TrimText(address->valuestring),
+            model ? TrimText(model->valuestring) : "", pin ? TrimText(pin->valuestring) : "",
+            cJSON_IsTrue(clear), cJSON_IsTrue(usb),
+            speak ? cJSON_IsTrue(speak) : office_inventory::ReadStatus().speak);
 #else
         const auto result = home_inventory::SaveAndConnect(TrimText(address->valuestring));
 #endif
@@ -2058,9 +2099,13 @@ static esp_err_t InventoryConfigHandler(httpd_req_t* req) {
     }
 #if CONFIG_ROBOT_OFFICE_USB
     cJSON_AddTrueToObject(response.get(), "office");
-    cJSON_AddBoolToObject(response.get(), "enabled", enabled);
-    cJSON_AddBoolToObject(response.get(), "restart", save.restart);
-    cJSON_AddBoolToObject(response.get(), "configured", office_inventory::HasAddress());
+    const auto state = office_inventory::ReadStatus();
+    cJSON_AddBoolToObject(response.get(), "enabled", state.enabled);
+    cJSON_AddBoolToObject(response.get(), "configured", state.configured);
+    cJSON_AddBoolToObject(response.get(), "speak", state.speak);
+    cJSON_AddStringToObject(response.get(), "state", state.state.c_str());
+    cJSON_AddStringToObject(response.get(), "device", state.device.c_str());
+    cJSON_AddStringToObject(response.get(), "detail", state.detail.c_str());
 #else
     cJSON_AddStringToObject(response.get(), "address", home_inventory::ServerAddress().c_str());
 #endif

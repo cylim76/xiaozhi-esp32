@@ -30,6 +30,7 @@ public:
     bool HasPanel() const { return panel_.ready(); }
     const PanelState& controls() const { return controls_; }
     void RefreshControls();
+    bool ShowOfficeCode(const std::string& digits, int64_t deadline);
     RobotMirror::Result ScreenRequest(const uint32_t* request, size_t words,
                                       RobotMirror::Packet& packet);
     const char* ApplyControl(PanelAction action, int value);
@@ -50,6 +51,7 @@ private:
     const char* touch_name_ = "固件未启用触控";
     RobotPanel panel_;
     RobotMirror mirror_;
+    int64_t inventory_until_ = 0;
     bool private_inventory_visible_ = false;
     PanelState controls_;
     int64_t settle_until_ = 0;

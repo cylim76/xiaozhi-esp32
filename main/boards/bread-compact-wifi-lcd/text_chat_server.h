@@ -34,6 +34,7 @@ private:
     TextChatServer(const TextChatServer&) = delete;
     TextChatServer& operator=(const TextChatServer&) = delete;
 
+    static esp_err_t InventoryConfigHandler(httpd_req_t* req);
     static esp_err_t IndexHandler(httpd_req_t* req);
     static esp_err_t ScreenHandler(httpd_req_t* req);
     static esp_err_t WakePinyinHandler(httpd_req_t* req);

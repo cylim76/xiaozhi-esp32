@@ -27,10 +27,12 @@ enum class PanelAction {
     Brightness,
     Later,
     Done,
+    Office,
     Count
 };
 
 struct PanelState {
+    bool office = false;
     int volume = 0;
     int brightness = 75;
     bool muted_mic = false;
@@ -64,7 +66,11 @@ public:
             return {0, 0x91f6a6};
         return showing_clock() ? Palette{0x0b1626, 0xffffff} : Palette{0xf9faf4, 0x173c40};
     }
-    void Create(lv_obj_t* screen, const lv_font_t* icons, Handler handler);
+    void Create(lv_obj_t* screen, const lv_font_t* icons, Handler handler,
+                bool office_supported = false);
+    void ShowCode(const char* digits, uint32_t duration_ms);
+    bool chinese_labels() const { return chinese_labels_; }
+    bool code_visible() const { return code_ && !lv_obj_has_flag(code_, LV_OBJ_FLAG_HIDDEN); }
     void Layout(int width, int height);
     void Sync(const PanelState& state);
     void Message(const char* text);
@@ -99,6 +105,7 @@ private:
     void PageForecast(int direction);
     void Paginate();
     void ShowPage();
+    void UpdateTicker();
     void Theme();
     void ShowNetwork();
     void ToggleDrawer(bool open);
@@ -111,6 +118,8 @@ private:
     int rows_ = 3;
     lv_obj_t *hint_ = nullptr, *alert_ = nullptr, *alert_text_ = nullptr;
     lv_obj_t *gear_ = nullptr, *shade_ = nullptr, *drawer_ = nullptr, *close_ = nullptr;
+    lv_obj_t* code_ = nullptr;
+    uint32_t code_start_ = 0, code_duration_ = 0;
     lv_obj_t *title_ = nullptr, *moon_ = nullptr, *moon_cut_ = nullptr;
     lv_obj_t *network_ = nullptr, *info_ = nullptr, *qr_ = nullptr;
     lv_obj_t *readout_[2]{}, *symbols_[2]{};

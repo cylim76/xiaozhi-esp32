@@ -6,12 +6,13 @@
 #include "backlight.h"
 #include "board.h"
 #include "lvgl_theme.h"
+#include "office_inventory.h"
+#include "office_usb.h"
 #include "robot_clock_service.h"
 #include "robot_schedule.h"
 #include "robot_weather.h"
 #include "settings.h"
 #include "text_chat_server.h"
-#include "office_usb.h"
 
 #include <esp_timer.h>
 #include <wifi_manager.h>
@@ -35,10 +36,18 @@ void RobotLcdDisplay::SetupUI() {
     lv_obj_add_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
     const auto* icons = static_cast<LvglTheme*>(current_theme_)->large_icon_font()->font();
-    panel_.Create(lv_screen_active(), icons, [](PanelAction action) {
-        Application::GetInstance().Schedule(
-            [action]() { TextChatServer::GetInstance().HandleControl(action); });
-    });
+#if CONFIG_ROBOT_OFFICE_USB
+    constexpr bool office_supported = true;
+#else
+    constexpr bool office_supported = false;
+#endif
+    panel_.Create(
+        lv_screen_active(), icons,
+        [](PanelAction action) {
+            Application::GetInstance().Schedule(
+                [action]() { TextChatServer::GetInstance().HandleControl(action); });
+        },
+        office_supported);
     controls_.automatic = Settings("display").GetBool("night_auto", true);
     if (controls_.automatic)
         hold_until_ = Settings("display").GetInt("night_hold", 0);
@@ -53,11 +62,14 @@ void RobotLcdDisplay::SetupUI() {
             auto& lcd = *static_cast<RobotLcdDisplay*>(context);
             using View = RobotMirror::View;
             const auto state = Application::GetInstance().GetDeviceState();
-            if (lcd.private_inventory_visible_ || lcd.wifi_provisioning_panel_ || state == kDeviceStateWifiConfiguring ||
+            if (lcd.panel_.code_visible() || lcd.private_inventory_visible_ ||
+                lcd.wifi_provisioning_panel_ || state == kDeviceStateWifiConfiguring ||
                 state == kDeviceStateActivating ||
                 (!lv_obj_has_flag(lcd.notification_label_, LV_OBJ_FLAG_HIDDEN) &&
-                 (std::strncmp(lv_label_get_text(lcd.notification_label_), "Gateway code:", 13) == 0 ||
-                  std::strncmp(lv_label_get_text(lcd.notification_label_), "Office code:", 12) == 0)))
+                 (std::strncmp(lv_label_get_text(lcd.notification_label_), "Gateway code:", 13) ==
+                      0 ||
+                  std::strncmp(lv_label_get_text(lcd.notification_label_), "Office code:", 12) ==
+                      0)))
                 return View::Private;
             if (lcd.panel_.asleep())
                 return View::Sleep;
@@ -90,6 +102,19 @@ RobotMirror::Result RobotLcdDisplay::ScreenRequest(const uint32_t* request, size
     }
     Unlock();
     return result;
+}
+
+bool RobotLcdDisplay::ShowOfficeCode(const std::string& digits, int64_t deadline) {
+    DisplayLockGuard guard(this);
+    if (!guard || !HasPanel())
+        return false;
+    const auto remaining = (deadline - esp_timer_get_time()) / 1000;
+    if (digits.empty() || remaining <= 0) {
+        panel_.ShowCode(nullptr, 0);
+    } else {
+        panel_.ShowCode(digits.c_str(), remaining);
+    }
+    return true;
 }
 
 void RobotLcdDisplay::ApplyPanelColors(bool force) {
@@ -180,7 +205,15 @@ void RobotLcdDisplay::SetChatMessage(const char* role, const char* content) {
         return SpiLcdDisplay::SetChatMessage(role, content);
     DisplayLockGuard guard(this);
     if (guard) {
-        private_inventory_visible_ = role && std::strcmp(role, "office_inventory") == 0 && content && *content;
+        // Keep the local result readable through the agent's spoken acknowledgement.
+        const bool result =
+            role && std::strcmp(role, "office_inventory") == 0 && content && *content;
+        const auto now = esp_timer_get_time();
+        if (private_inventory_visible_ && now < inventory_until_ && !result &&
+            (!content || !*content || (role && std::strcmp(role, "assistant") == 0)))
+            return;
+        private_inventory_visible_ = result;
+        inventory_until_ = result ? now + 30000000 : 0;
         panel_.Message(content);
         ApplyPanelColors();
     }
@@ -308,18 +341,41 @@ void RobotLcdDisplay::RefreshControls() {
     c.reminder_id = cue.id;
     c.reminder = cue.text;
     std::string hint;
+    const bool zh = panel_.chinese_labels();
     char date[48]{};
+    const char* badge = "";
+    uint32_t tint = 0x91f6a6;
+#if CONFIG_ROBOT_OFFICE_USB
+    const auto status = office_inventory::ReadStatus();
+    c.office = status.enabled;
+    if (c.office) {
+        if (status.state == "approved")
+            badge = zh ? "已连接" : "Online";
+        else if (status.state == "usb")
+            badge = "USB";
+        else if (status.state == "querying")
+            badge = zh ? "查询中" : "Query";
+        else if (status.state == "pending" || status.state == "connecting") {
+            badge = status.state == "pending" ? (zh ? "待批准" : "Pending")
+                                              : (zh ? "连接中" : "Linking");
+            tint = 0xffc652;
+        } else {
+            badge = status.state == "revoked" ? (zh ? "已撤销" : "Revoked")
+                                              : (zh ? "连接异常" : "Offline");
+            tint = 0xff8875;
+        }
+    }
+#endif
     if (c.idle) {
         if (c.clock_valid) {
             static constexpr const char* days[] = {"日", "一", "二", "三", "四", "五", "六"};
-            std::snprintf(date, sizeof(date), "%02d/%02d 周%s", local.tm_mon + 1, local.tm_mday,
-                          days[local.tm_wday]);
+            static constexpr const char* weekdays[] = {"Sun", "Mon", "Tue", "Wed",
+                                                       "Thu", "Fri", "Sat"};
+            std::snprintf(date, sizeof(date), zh ? "%02d/%02d 周%s" : "%02d/%02d %s",
+                          local.tm_mon + 1, local.tm_mday,
+                          zh ? days[local.tm_wday] : weekdays[local.tm_wday]);
         }
-#if CONFIG_ROBOT_OFFICE_USB
-        if (office_usb::IsOfficeMode()) {
-            hint = "办公 · 短按 BOOT 查库存";
-        }
-#endif
+        face.date = date;
         if (hint.empty() && c.muted_mic) {
             hint = "麦克风已静音";
         } else if (hint.empty() && app.GetAudioService().IsWakeWordRunning()) {
@@ -339,14 +395,17 @@ void RobotLcdDisplay::RefreshControls() {
     DisplayLockGuard guard(this);
     if (!guard)
         return;
-    if (c.idle && c.clock_valid && status_label_) {
-        if (lv_display_get_horizontal_resolution(display_) > 240) {
-            static constexpr const char* days[] = {"日", "一", "二", "三", "四", "五", "六"};
-            std::snprintf(date, sizeof(date), "%d月%d日 星期%s", local.tm_mon + 1, local.tm_mday,
-                          days[local.tm_wday]);
-        }
-        if (std::strcmp(lv_label_get_text(status_label_), date) != 0)
-            lv_label_set_text(status_label_, date);
+    if (private_inventory_visible_ && now >= inventory_until_) {
+        private_inventory_visible_ = false;
+        panel_.Message("");
+    }
+    if (c.idle && status_label_) {
+        if (std::strcmp(lv_label_get_text(status_label_), badge) != 0)
+            lv_label_set_text(status_label_, badge);
+        if (c.office && panel_.showing_clock())
+            lv_obj_set_style_text_color(status_label_, lv_color_hex(tint), 0);
+    } else if (status_label_) {
+        lv_obj_set_style_text_color(status_label_, lv_color_hex(panel_.palette().text), 0);
     }
     panel_.Standby(hint, face);
     panel_.Tick();
@@ -363,6 +422,14 @@ const char* RobotLcdDisplay::ApplyControl(PanelAction action, int value) {
     auto& c = controls_;
     auto* backlight = Board::GetInstance().GetBacklight();
     switch (action) {
+#if CONFIG_ROBOT_OFFICE_USB
+        case A::Office: {
+            const auto* error = office_inventory::Toggle();
+            if (error)
+                ShowNotification(error);
+            return error;
+        }
+#endif
         case A::Later:
         case A::Done: {
             if (!c.reminder_id)

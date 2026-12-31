@@ -6,12 +6,12 @@ namespace office_usb {
 inline constexpr char kSettings[] = "robot_mode";
 inline constexpr char kOfficeKey[] = "office";
 
-bool IsOfficeMode();
+void SetEnabled(bool enabled);
 bool EnterpriseEnabled();
 bool RecordingBusy();
-// The web server serializes updates. Never accept a second change during a reboot.
+// Serializes touchscreen and web changes against local capture.
 bool BeginSettings();
-void EndSettings(bool restart);
+void EndSettings();
 void Start();
 void ToggleRecording();
 

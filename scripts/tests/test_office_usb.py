@@ -37,17 +37,30 @@ int main() {
                             "https://example/api?secret=1", "https://example#test"}) {
         assert(!office_settings::NormalizeAddress(bad));
     }
+    for (std::string local : {"http://172.16.0.2:18080", "http://10.2.3.4", "http://192.168.2.1/api"})
+        assert(office_settings::NormalizeAddress(local));
+    for (std::string bad : {"http://172.32.0.1", "http://localhost", "http://8.8.8.8",
+        "http://192.168.12.256", "http://10.0.0.1.attacker", "http://10.0.0.01", "http://10.0.0.1/foo"})
+        assert(!office_settings::NormalizeAddress(bad));
     office_settings::ScreenCode auth;
     assert(!auth.Accept("", 100));
     auto issued = auth.Issue(0xabcd, 200);
-    assert(issued == "0000abcd" && auth.Issue(12, 201).empty());
+    assert(issued == "3981" && auth.Issue(12, 201).empty());
     assert(!auth.Accept("bad-code", 202));
     assert(auth.Accept(issued, 203) && !auth.Accept(issued, 204));
     issued = auth.Issue(2, 6000000);
     assert(!auth.Accept(issued, 66000000));
     issued = auth.Issue(3, 70000000);
-    for (int i = 0; i < 5; ++i) assert(!auth.Accept("ffffffff", 70000001 + i));
-    assert(!auth.Accept(issued, 70000010));
+    assert(issued == "0003");
+    assert(!auth.Accept("1234", 70000001));
+    assert(auth.Issue(12, 76000000) == "0012");
+    assert(!auth.Accept("0003", 76000001));
+    assert(!auth.Accept("0004", 76000002));
+    assert(auth.Blocked(76000003));
+    assert(!auth.Accept("0012", 76000004));
+    assert(auth.Issue(0, 90000000).empty());
+    assert(auth.Issue(0, 136000002) == "0000");
+    assert(auth.Accept("0000", 136000003));
     constexpr uint64_t id = 0x52e328fa00000000ULL;
     char output[kMaxOutputLine + 1];
     auto hello = EncodeFrame(output, "hello", id, "{}");

@@ -245,8 +245,8 @@ int main(int argc, char**) {
             lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(colors.bg), 0);
             lv_obj_set_style_text_color(lv_screen_active(), lv_color_hex(colors.text), 0);
         };
-        panel.Create(lv_screen_active(), &font_material_symbols_30_4,
-                     [](A action) { last = action; });
+        panel.Create(
+            lv_screen_active(), &font_material_symbols_30_4, [](A action) { last = action; }, true);
         RobotMirror mirror;
         if (argc > 1) {
             web = &mirror;
@@ -255,7 +255,7 @@ int main(int argc, char**) {
                 [](void* context) {
                     auto& p = *static_cast<RobotPanel*>(context);
                     using View = RobotMirror::View;
-                    if (private_screen)
+                    if (private_screen || p.code_visible())
                         return View::Private;
                     if (p.alert_visible())
                         return View::Reminder;
@@ -320,20 +320,21 @@ int main(int argc, char**) {
             panel.Layout(width, height);
             assert(panel.page() == 2);
             int left = std::max(0, width - 248);
-            int row = (height - 68) / 3;
+            int row = (height - 74) / 4;
             int step = (width - left - 34) / 4 + 6;
             for (auto [action, x, y] : {std::tuple{A::Microphone, left + step + 32, 48 + row / 2},
                                         {A::Speaker, left + 2 * step + 32, 48 + row / 2},
                                         {A::Night, width - 32, 48 + row / 2},
                                         {A::VolumeDown, left + 32, 54 + row + row / 2},
                                         {A::VolumeUp, width - 32, 54 + row + row / 2},
-                                        {A::Dim, left + 32, height - 30},
-                                        {A::Brighten, width - 32, height - 30},
+                                        {A::Dim, left + 32, 60 + row * 2 + row / 2},
+                                        {A::Brighten, width - 32, 60 + row * 2 + row / 2},
+                                        {A::Office, width - 80, height - 28},
                                         {A::Sleep, width - 66, 20},
                                         {A::Network, width - 110, 20},
                                         {A::Stop, left + 32, 48 + row / 2}}) {
                 Tap(x, y);
-                assert(last == action);
+                assert(last == (web && action == A::Office ? A::Count : action));
             }
             Advance(250);
             Tap(width - 20, 20);
@@ -408,6 +409,7 @@ int main(int argc, char**) {
             for (int j = 5; j < ClockFace::kHours; ++j)
                 face.hourly[j] = {static_cast<int16_t>(15 - j), static_cast<int16_t>(j % 4), false};
             assert(face.HourAt(0) == 13 && face.HourAt(11) == 0 && face.HourAt(12) == 1);
+            face.date = "12/31 Thu";
             panel.Standby("请说：你好 / Hi ESP", face);
             theme();
             assert(panel.palette().bg == 0x0b1626 && panel.palette().text == 0xffffff);
@@ -426,8 +428,32 @@ int main(int argc, char**) {
                 }
                 return false;
             };
-            assert(label("请说：你好 / Hi ESP"));
+            assert(label("请说：你好 / Hi ESP   |   12/31 Thu"));
             Capture("clock", i);
+            auto full = face;
+            full.hour = 8;
+            full.minute = 58;
+            panel.Standby("请说：你好 / Hi ESP", full);
+            Advance(100);
+            Capture("digits", i);
+            panel.Standby("请说：你好 / Hi ESP", face);
+            panel.ShowCode("0052", 60000);
+            Advance(500);
+            assert(panel.code_visible() && label("Code  0052"));
+            if (web) {
+                RobotMirror::Packet packet;
+                assert(web->Poll(0, packet) == RobotMirror::Result::Blocked);
+                assert(!packet.data);
+            } else {
+                Capture("code", i);
+            }
+            panel.ShowCode(nullptr, 0);
+            assert(!panel.code_visible());
+            panel.ShowCode("0008", 400);
+            Advance(510);
+            assert(!panel.code_visible());
+            if (web)
+                Frame();
             const int y = height - 72;
             const int columns = width == 240 ? 4 : 5;
             const int end = ClockFace::kHours - columns;
@@ -464,6 +490,14 @@ int main(int argc, char**) {
                 assert(panel.first_hour_index() == first + columns - 1);
             }
             Capture("later", i);
+            auto tomorrow = face;
+            tomorrow.date = "01/01 Fri";
+            panel.Standby("请说：你好 / Hi ESP", tomorrow);
+            Advance(80);
+            assert(panel.first_hour_index() == end && label("请说：你好 / Hi ESP   |   01/01 Fri"));
+            panel.Standby("", face);
+            assert(label("12/31 Thu") && panel.first_hour_index() == end);
+            panel.Standby("请说：你好 / Hi ESP", face);
             Tap(width - 20, y);
             Advance(600);
             assert(last == A::Count && panel.first_hour_index() == end);
@@ -517,16 +551,16 @@ int main(int argc, char**) {
             theme();
             Advance(8100);
             panel.Tick();
-            assert(label("请说：你好 / Hi ESP"));
+            assert(label("请说：你好 / Hi ESP   |   12/31 Thu"));
             panel.Message("Warning");
             theme();
             assert(panel.palette().bg == 0xf9faf4 && panel.palette().text == 0x173c40);
             Advance(100);
-            assert(label("Warning") && !label("请说：你好 / Hi ESP"));
+            assert(label("Warning") && !label("请说：你好 / Hi ESP   |   12/31 Thu"));
             panel.Message("");
             panel.Standby("New word", face);
             Advance(100);
-            assert(label("New word"));
+            assert(label("New word   |   12/31 Thu"));
             state.reminder_id = 1;
             state.reminder = "Drink water";
             panel.Sync(state);
